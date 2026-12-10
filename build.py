@@ -6,6 +6,8 @@
 import base64
 import gzip
 import pathlib
+import shutil
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parent
 SRC, VENDOR, DIST = ROOT / "src", ROOT / "vendor" / "pyodide", ROOT / "dist"
@@ -47,6 +49,10 @@ def main():
     }
     payloads = "\n".join(f'  <script id="{k}" type="text/plain">{v}</script>' for k, v in parts.items())
     html = (SRC / "index.template.html").read_text(encoding="utf-8")
+    # AVRIS favicon, inlined so the single file carries it (otherwise hosts show their own logo in the tab).
+    icon = (SRC / "favicon.svg").read_text(encoding="utf-8").strip()
+    assert html.count("FAVICON_URI") == 1
+    html = html.replace("FAVICON_URI", "data:image/svg+xml," + urllib.parse.quote(icon, safe=" =:/\'"))
     for key, val in (("/*STYLE*/", (SRC / "app.css").read_text(encoding="utf-8")),
                      ("<!--PAYLOADS-->", payloads),
                      ("/*RUNTIME*/", runtime_script()),
@@ -59,6 +65,7 @@ def main():
     DIST.mkdir(exist_ok=True)
     out = DIST / "AVRIS_Visit_Report.html"
     out.write_text(html, encoding="utf-8")
+    shutil.copyfile(SRC / "favicon.svg", DIST / "favicon.svg")   # for hosts that request /favicon.ico directly
     print(f"{out}  {out.stat().st_size / 1e6:.1f} MB")
 
 
