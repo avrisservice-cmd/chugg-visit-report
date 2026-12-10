@@ -1,0 +1,10 @@
+# The app lives in avris-visit-report-main/ and is built by a stdlib-only
+# Python script into one self-contained HTML file (dist/AVRIS_Visit_Report.html).
+# It's copied to index.html so it is served at the site root.
+[build]
+  base    = "avris-visit-report-main"
+  command = "python3 build.py && cp dist/AVRIS_Visit_Report.html dist/index.html"
+  publish = "dist"
+
+[build.environment]
+  PYTHON_VERSION = "3.13"
