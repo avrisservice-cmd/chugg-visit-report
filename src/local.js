@@ -315,7 +315,9 @@
           r2.cloud = { ...r2.cloud, sheet_url: reg.sheet_url, saved_at: nowIso(), error: '' };
           if (folder) r2.cloud.folder_url = folder;
           if ((r2.cloud.seq || 0) === b.seq) r2.cloud.pending = '';  // nothing changed while uploading
+          else setTimeout(syncPending, 1500);                         // it changed: send the latest version too
           await putRec(r2);
+          setTimeout(() => { try { window.dispatchEvent(new CustomEvent('avris-synced', { detail: id })); } catch { /* old browser */ } }, 0);
           return r2;
         });
       } catch (e) {
@@ -439,17 +441,26 @@
     });
   }
 
-  let syncing = false;
+  // Sends every report that is not yet in Google Drive. Called on start, when the app comes back to the
+  // screen, when the connection returns, after each change and every minute; a call made while a run is
+  // going is not lost, it starts one more run.
+  let syncing = false, again = false;
   async function syncPending() {
-    if (syncing || !window.AvrisCloud.enabled() || navigator.onLine === false) return;
+    if (!window.AvrisCloud.enabled() || navigator.onLine === false) return;
+    if (syncing) { again = true; return; }
     syncing = true;
     try {
-      for (const r of await allRecs()) {
-        if (!(r.cloud && r.cloud.pending)) continue;
-        try { await cloudSave(r.id); } catch (e) { if (window.AvrisCloud.isNetwork(e)) break; }
-      }
+      do {
+        again = false;
+        for (const r of await allRecs()) {
+          if (!(r.cloud && r.cloud.pending)) continue;
+          if (r.cloud.pending === 'full' && r.status !== 'sent') continue;   // reopened for editing: waits for Generate
+          try { await cloudSave(r.id); } catch (e) { if (window.AvrisCloud.isNetwork(e)) { again = false; break; } }
+        }
+      } while (again);
     } finally { syncing = false; }
   }
+  const hasPending = async () => (await allRecs()).some((r) => r.cloud && r.cloud.pending && !(r.cloud.pending === 'full' && r.status !== 'sent'));
 
   // ---------------------------------------------------------------- router
   async function route(method, path, body, who) {
@@ -765,5 +776,5 @@
     return mine;
   }
 
-  window.AvrisLocal = { request, warm: () => boot(), purgeTrash, inMemory: () => memory, syncPending };
+  window.AvrisLocal = { request, warm: () => boot(), purgeTrash, inMemory: () => memory, syncPending, hasPending, isSyncing: () => syncing };
 })();

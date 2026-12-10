@@ -105,3 +105,15 @@ What changes:
 - Each spreadsheet has its own Reports, Numbers and Emails tabs. Hour metre readings are in the Post-installation one.
 - A register from an earlier version (the single `AVRIS Visit Report Register`) is left as it is and no longer written to.
   Reports generated before this update stay in it; reports generated after it go to the new spreadsheets.
+
+## Keeping it working
+
+- **Never choose Deploy, New deployment again.** A new deployment gets a new URL, and every phone stops saving
+  until the app is rebuilt with it. To change the script: Deploy, Manage deployments, the pencil icon,
+  Version: New version, Deploy. The URL stays the same.
+- Keep the `ACCESS_KEY` line identical to the key in `src/cloud.js`. If one changes, the other must too.
+- The script runs as avrisservice@gmail.com. Do not delete or move the `AVRIS Visit Reports` folder or the three
+  register spreadsheets; if they are deleted, the script makes new empty ones.
+- The app retries on its own: requests that are safe to repeat are tried up to four times, reports not yet in Drive
+  are retried every minute while the app is open, when it comes back on screen and when the internet returns.
+  Emails are never repeated automatically, so nobody gets one twice.

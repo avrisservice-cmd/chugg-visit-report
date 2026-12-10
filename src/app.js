@@ -2805,7 +2805,9 @@
       h('div', { style: 'margin-top:4px' }, 'You can send the report now. Keep the tool open until this says Saved.'));
     const link = (href, text) => (href ? h('a', { href, target: '_blank', rel: 'noopener', style: 'color:inherit;font-weight:700;margin-right:14px' }, text) : null);
     if (c.pending && !(R.status !== 'sent' && c.pending === 'full')) {
-      return h('div', { class: 'notice warn' }, `Not saved to Google Drive yet${c.error ? ': ' + c.error : '.'} `,
+      if (!c.error) return h('div', { class: 'notice' }, h('b', null, 'Syncing with Google Drive…'),
+        h('div', { style: 'margin-top:4px' }, 'This happens on its own. Keep the tool open with internet for a moment.'));
+      return h('div', { class: 'notice warn' }, `Not saved to Google Drive yet: ${c.error} It retries on its own every minute; you can also press Retry.`,
         h('div', { style: 'margin-top:8px' }, h('button', { type: 'button', class: 'chip', onclick: async () => {
           toast('Saving to Google Drive…');
           try { const r = await api('POST', `/api/reports/${R.id}/cloudsave`); R = r.report; toast('Saved to Google Drive', 'ok'); }
@@ -3124,7 +3126,14 @@
   window.addEventListener('hashchange', route);
   window.addEventListener('avris-memory', () => toast('This window cannot keep reports for later. Download your files before you close it, or open the file in Chrome or Edge.', 'err'));
   window.addEventListener('online', () => { flush().catch(() => {}); flushOutboxes(); window.AvrisLocal.syncPending(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(true).catch(() => {}); else pollTick(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(true).catch(() => {}); else { pollTick(); window.AvrisLocal.syncPending(); } });
+  // When a background sync finishes, refresh the open report so its Drive status is current.
+  window.addEventListener('avris-synced', async (e) => {
+    if (S.screen !== 'lead' || !R || R.id !== e.detail || (S.driveSaving && S.driveSaving[R.id])) return;
+    try { R = await loadReport(R.id); renderLead(true); } catch { /* keep the screen as it is */ }
+  });
+  // Anything not yet in Google Drive is retried every minute while the app is open.
+  setInterval(() => { if (!document.hidden) window.AvrisLocal.hasPending().then((p) => { if (p) window.AvrisLocal.syncPending(); }).catch(() => {}); }, 60000);
   window.addEventListener('beforeunload', (e) => { if (Object.keys(SV.pending).length || SV.sending) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('focusout', () => setTimeout(() => { if (S.dirtyRender && !typing() && S.screen === 'step') { S.dirtyRender = false; renderStep(true); } }, 80));
   window.addEventListener('unhandledrejection', (e) => { if (e.reason instanceof ApiError) { e.preventDefault(); } });

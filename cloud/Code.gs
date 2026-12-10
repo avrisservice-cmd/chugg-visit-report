@@ -528,7 +528,7 @@ function childFolder_(parent, name) {
 
 function withLock_(fn) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(30000);
+  if (!lock.tryLock(30000)) throw new Error('The register is busy. Try again in a moment.');
   try { return fn(); } finally { lock.releaseLock(); }
 }
 

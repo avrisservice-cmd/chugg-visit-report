@@ -26,7 +26,24 @@ window.AVRIS_CLOUD_DEFAULT = {
   }
   const enabled = () => !!config();
 
+  // Requests that give the same result when repeated (numbers, folders, files, register rows, reads).
+  // Emails are NOT in this list: repeating one could send it twice.
+  const SAFE = ['ping', 'issue', 'begin', 'files', 'row', 'admin', 'admin_list', 'names', 'suggest_name'];
+  const TRANSIENT = /busy|lock|timed? ?out|too many|try again|service (invoked|error|unavailable)|internal error|server error|rate|quota.*second/i;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   async function call(op, payload = {}, ms = 45000, over = null) {
+    const tries = SAFE.includes(op) ? 4 : 1;
+    for (let i = 1; ; i++) {
+      try { return await call1(op, payload, ms, over); }
+      catch (e) {
+        const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        const retryable = !offline && (e.code === 'NETWORK' || e.code === 'HTTP' || e.code === 'BADREPLY' || (e.code === 'REMOTE' && TRANSIENT.test(e.message || '')));
+        if (i >= tries || !retryable) throw e;
+        await wait(1500 * 2 ** (i - 1));   // 1.5 s, 3 s, 6 s
+      }
+    }
+  }
+  async function call1(op, payload, ms, over) {
     const c = over || config();
     if (!c) throw fail('NOT_SET', 'Google Drive is not set up on this device.');
     const ctl = new AbortController();
