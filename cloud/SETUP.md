@@ -1,6 +1,6 @@
 # Connect the AVRIS Visit Report tool to Google Drive and Sheets
 
-Do this once, signed in to the Google account that should own the records (workinprogresss69@gmail.com).
+Do this once, signed in to the Google account that should own the records (avrisservice@gmail.com).
 It takes about five minutes. After it, every generated report gets the next number and is filed automatically.
 
 ## 1. Add the script

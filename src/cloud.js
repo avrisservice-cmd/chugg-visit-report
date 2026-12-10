@@ -1,9 +1,9 @@
 'use strict';
-/* Built-in connection to the AVRIS register (Google Apps Script web app on workinprogresss69@gmail.com).
+/* Built-in connection to the AVRIS register (Google Apps Script web app on avrisservice@gmail.com).
    Every copy of the tool uses it. It cannot be viewed or changed from the screens.
    The key is still readable in this file's source, so share the file only inside AVRIS. */
 window.AVRIS_CLOUD_DEFAULT = {
-  url: 'https://script.google.com/macros/s/AKfycbw8-0C9xDUSUJpslzchwuddrA3gEA_eDHxA4gMYeQYM_qACj7wf4luRwTOV195TFOXX/exec',
+  url: 'https://script.google.com/macros/s/AKfycbx2c3CgnNnzXsS6P63xdlOKZeB7VPkM0wLy0nK3upiG6LtAwQthSC2EIg4xTH8-DL9U/exec',
   key: 'uY4o6hRcf25Z8S_Wg6mwRcNlW7wEoiaT',
 };
 /* Google Drive and Sheets connection. Talks to the Apps Script web app in cloud/Code.gs:
