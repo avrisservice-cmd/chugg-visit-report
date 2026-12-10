@@ -43,7 +43,7 @@ const TZ = 'Asia/Kolkata';
 const PREFIX = 'Avris/CHUGG/S.A/';      // pre-installation
 const PREFIX_PI = 'Avris/CHUGG/P.I/';   // post-installation
 const PREFIX_IR = 'Avris/CHUGG/I.R/';   // installation report
-const PROTOCOL = 6;   // 5: installation reports and the testing switch. 6: a separate register spreadsheet per report type
+const PROTOCOL = 7;   // 5: installation reports and the testing switch. 6: a separate register per report type. 7: each register has its own columns
 // Master login in the app. Change it here, then Deploy, Manage deployments, edit, New version, Deploy.
 // The app never stores it; it is checked here on every master-login request.
 const ADMIN_PASSWORD = '';   // set the real password in the live script only
@@ -65,7 +65,33 @@ const REPORT_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Visit date', 'Addre
   'People served/day', 'Meals per day', 'Waste per day (kg)', 'Recommended plant', 'Plant space (ft)', 'Distance to kitchen (m)',
   'Follow-up', 'Prepared by', 'Generated at (IST)', 'Record status', 'Lead status', 'Photos', 'Drive folder', 'PDF', 'Last updated (IST)',
   // added in protocol 3 (kept at the end so older rows stay in their columns)
-  'Type', 'Report date', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified'];
+  'Type', 'Report date', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified',
+  // added in protocol 7
+  'Remarks'];
+// Installation register columns: rows 1 to 28 of the paper form AVRIS/INST/R01, then sign-off and filing.
+const INST_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Installation date', 'Visit date', 'Report date', 'Unloaded at site on',
+  'Installed by', 'Plant number', 'Plant description', 'Site code', 'Address', 'Contact', 'Phone', 'Email',
+  '10. Water hardness', '11. Residual chlorine', '12. Valve on gas holder', '13. Flexi hose holder to balloon',
+  '14. PVC gas pipe and water trap', '15. Burner in kitchen', '16. Booster pump, controller, sensor', '17. Initial cow dung charged',
+  '18. Water jacket filled', '19. Crusher installed', '20. Slurry pump installed', '21. IoT device installed',
+  '22. CHUGG logo sticker', '23. AVRIS logo sticker', '24. Contact us sticker', '25. QR code sticker',
+  '26. SOP explained to', '27. Follow-up / pending work', '28. Materials handed over',
+  'Prepared by', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified', 'Remarks',
+  'Photos', 'Type', 'Generated at (IST)', 'Record status', 'Drive folder', 'PDF', 'Last updated (IST)'];
+const INST_NUMERIC = ['Seq', 'Photos'];
+// Post-installation register columns: the service visit form, the hour metre, the 11 plant checks and the action taken.
+const POST_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Visit date', 'Report date', 'Visit reason', 'Problem reported',
+  'Installed on', 'Commissioned on', 'Complaint received on', 'Complaint by', 'Plant model', 'Serial number',
+  'Address', 'Contact', 'Phone', 'Email', 'Number of bins', 'Weight per bin (kg)', 'Waste per day (kg)',
+  'Gas production', 'Gas used per day', 'Hour meter reading (hrs)', 'Previous reading (hrs)', 'Previous reading date', 'Meter reset',
+  'Hours since last reading', 'Average hrs per day',
+  'Recirculation done', 'Leakage in plant / gas holder', 'Water jacket level', 'Food waste crusher', 'Inlet feed pump',
+  'Sludge / recirculation pump', 'Float switch', 'Sensor and controller', 'Booster pump', 'Gas stove', 'IoT device',
+  'pH (paper)', 'pH (IoT)', 'Root cause', 'Action taken', 'Parts repaired', 'Parts replaced', 'Internal action notes', 'Follow-up',
+  'Prepared by', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified', 'Remarks',
+  'Photos', 'Type', 'Generated at (IST)', 'Record status', 'Drive folder', 'PDF', 'Last updated (IST)'];
+const POST_NUMERIC = ['Seq', 'Number of bins', 'Weight per bin (kg)', 'Waste per day (kg)', 'Hour meter reading (hrs)',
+  'Previous reading (hrs)', 'Hours since last reading', 'Average hrs per day', 'Photos'];
 const HOUR_SHEET = 'Hour metre readings';
 const HOUR_COLS = ['Report no.', 'Customer', 'Plant model', 'Serial number', 'Visit date', 'Meter display', 'Previous meter display',
   'Reading (hrs)', 'Previous reading (hrs)',
@@ -75,6 +101,8 @@ const HOUR_NUMERIC = ['Reading (hrs)', 'Previous reading (hrs)', 'Hours since la
 const NUMBER_COLS = ['Report no.', 'Seq', 'FY', 'Draft id', 'Issued at (IST)', 'Issued by', 'Folder id', 'Folder link'];
 // Columns stored as numbers in the register; every other column is plain text (keeps dates and phone numbers as typed).
 const NUMERIC = ['Seq', 'People served/day', 'Meals per day', 'Waste per day (kg)', 'Distance to kitchen (m)', 'Photos'];
+const COLS_OF = { pre: REPORT_COLS, inst: INST_COLS, post: POST_COLS };
+const NUMERIC_OF = { pre: NUMERIC, inst: INST_NUMERIC, post: POST_NUMERIC };
 
 /** Run once from the editor: creates the Drive folder and the register, and asks for permissions. */
 function setup() {
@@ -214,13 +242,15 @@ function opRow_(req) {
         while (it.hasNext()) { const f = it.next(); if (/\.pdf$/i.test(f.getName())) { pdfUrl = f.getUrl(); break; } }
       } catch (e) { /* folder gone: leave the link blank */ }
     }
+    const cols = COLS_OF[s.kind], numeric = NUMERIC_OF[s.kind];
+    const head = s.head;   // the sheet's own header row: cells are written by column name, never by position
     const rows = s.rep.getDataRange().getValues();
     let at = -1;
     for (let i = 1; i < rows.length; i++) if (String(rows[i][0]) === String(req.number)) { at = i; break; }
     const prev = at >= 0 ? rows[at] : [];
     const src = req.row || {};
     const now = stamp_(new Date());
-    const out = REPORT_COLS.map(function (c, k) {
+    const out = head.map(function (c, k) {
       let v;
       if (c === 'Report no.') v = req.number;
       else if (c === 'Seq') v = seq;
@@ -230,8 +260,9 @@ function opRow_(req) {
       else if (c === 'Drive folder') v = folderUrl;
       else if (c === 'PDF') v = pdfUrl;
       else if (c === 'Last updated (IST)') v = now;
-      else v = src[c] === undefined || src[c] === null ? '' : src[c];
-      if (NUMERIC.indexOf(c) >= 0) { const n = Number(String(v).replace(/,/g, '')); v = String(v) !== '' && isFinite(n) ? n : String(v); }
+      else if (src[c] !== undefined && src[c] !== null) v = src[c];
+      else v = cols.indexOf(c) >= 0 ? '' : (prev[k] === undefined ? '' : prev[k]);   // a column added by hand keeps its value
+      if (numeric.indexOf(c) >= 0) { const n = Number(String(v).replace(/,/g, '')); v = String(v) !== '' && isFinite(n) ? n : String(v); }
       else v = String(v);
       return v;
     });
@@ -445,7 +476,7 @@ function opAdminList_(req) {
   });
   rows.sort(function (a, b) { return (b._t - a._t) || (b._n - a._n); });
   rows = rows.slice(0, 2000).map(function (o) { delete o._t; delete o._n; return o; });
-  return { ok: true, columns: REPORT_COLS, rows: rows, sheet_url: urls.pre, sheet_urls: urls };
+  return { ok: true, columns: REPORT_COLS, rows: rows, sheet_url: urls.pre, sheet_urls: urls };   // every register shares the columns the admin list shows
 }
 /** dd/MM/yyyy HH:mm (as written by stamp_) to a sortable number. */
 function when_(v) {
@@ -482,18 +513,36 @@ function ensure_(kind) {
     DriveApp.getFileById(ss.getId()).moveTo(root);
     const rep = ss.getSheets()[0];
     rep.setName('Reports');
-    header_(rep, REPORT_COLS, NUMERIC);
+    header_(rep, COLS_OF[kind], NUMERIC_OF[kind]);
     header_(ss.insertSheet('Numbers'), NUMBER_COLS, ['Seq']);
     if (kind === 'post') hourSheet_({ ss: ss });
   }
   const rep = ss.getSheetByName('Reports'), num = ss.getSheetByName('Numbers');
   if (!rep || !num) throw new Error('The register is missing its Reports or Numbers sheet.');
-  if (rep.getLastColumn() < REPORT_COLS.length) {   // a register from an older version: add the new column names
-    const add = REPORT_COLS.slice(rep.getLastColumn());
-    rep.getRange(1, rep.getLastColumn() + 1, 1, add.length).setValues([add]).setFontWeight('bold').setNumberFormat('@');
-    rep.getRange(1, REPORT_COLS.length - add.length + 1, rep.getMaxRows(), add.length).setNumberFormat('@');
+  const head = syncHeader_(rep, COLS_OF[kind], NUMERIC_OF[kind]);
+  return { root: root, ss: ss, rep: rep, num: num, kind: kind, head: head };
+}
+
+/** Makes the Reports header match this register's columns. An empty register gets the full header; one with
+ *  reports keeps its columns and gets any missing ones added at the end, so existing rows never shift. */
+function syncHeader_(rep, cols, numeric) {
+  const lastCol = Math.max(rep.getLastColumn(), 1);
+  let head = rep.getRange(1, 1, 1, lastCol).getValues()[0].map(function (x) { return String(x || '').trim(); });
+  while (head.length && !head[head.length - 1]) head.pop();
+  const same = head.length === cols.length && cols.every(function (c, i) { return head[i] === c; });
+  if (same) return head;
+  if (rep.getLastRow() <= 1) {   // no reports yet: lay out the right columns
+    rep.getRange(1, 1, 1, Math.max(lastCol, cols.length)).clearContent();
+    header_(rep, cols, numeric);
+    return cols.slice();
   }
-  return { root: root, ss: ss, rep: rep, num: num };
+  const add = cols.filter(function (c) { return head.indexOf(c) < 0; });
+  if (add.length) {
+    rep.getRange(1, head.length + 1, 1, add.length).setValues([add]).setFontWeight('bold').setNumberFormat('@');
+    add.forEach(function (c, i) { if (numeric.indexOf(c) < 0) rep.getRange(1, head.length + 1 + i, rep.getMaxRows(), 1).setNumberFormat('@'); });
+    head = head.concat(add);
+  }
+  return head;
 }
 
 function header_(sheet, cols, numeric) {

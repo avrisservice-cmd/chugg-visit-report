@@ -399,26 +399,150 @@ def export(data_json, photos_json, kind, view="team"):
     return _render(core_view(r, json.loads(photos_json)), kind, "team")   # one document for everyone
 
 
-def cloud_row(item_json):
-    """One register row for Google Sheets. Column names match the Reports sheet in cloud/Code.gs."""
-    item = json.loads(item_json)
-    r = full(item["data"])
-    rc = core_view(r, item["photos"])
+def _cell(v):
+    """A register cell: plain text on one line, blank instead of a dash."""
+    v = str(v if v is not None else "").strip()
+    return "" if v in ("—", "-") else v.replace("\n", "; ")
+
+
+def _d(v):
+    """A date as dd/mm/yyyy, the form the app stores (an ISO date is turned round)."""
+    v = str(v or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", v)
+    return f"{m.group(3)}/{m.group(2)}/{m.group(1)}" if m else v
+
+
+def _join(*bits):
+    return ". ".join(b for b in (str(x).strip() for x in bits) if b and b != "—")
+
+
+def _common_row(item, r, rc):
     people = [p for p in r["people"] if p.get("name") or p.get("contact") or p.get("email")]
     first = people[0] if people else {}
     contact = "; ".join((f"{p['name']} ({p['designation']})" if p.get("designation") else p["name"]) for p in people if p.get("name"))
-    space = f"{r['plant_l']} x {r['plant_w']}" if r["plant_l"] and r["plant_w"] else ""
-    return json.dumps({
-        "Customer": r["customer"], "Visit date": r["visit_date"], "Address": r["address"].replace("\n", ", "),
-        "Site type": r["site_type"], "Contact": contact, "Phone": first.get("contact", ""), "Email": first.get("email", ""),
-        "People served/day": r["served"], "Meals per day": core.meals_total(r) or "", "Waste per day (kg)": r["waste_kg"],
-        "Recommended plant": core.effective_size(rc), "Plant space (ft)": space, "Distance to kitchen (m)": r["dist"],
-        "Follow-up": core.followup_line(rc).replace(" \u2013 ", ", "), "Prepared by": r["prepared_by"],
-        "Lead status": item.get("lead_status", "") if item.get("status") == "sent" else "", "Photos": len(item["photos"]),
-        "Type": core.rtype(r), "Report date": r["report_date"],
+    return {
+        "Customer": r["customer"], "Visit date": _d(r["visit_date"]), "Report date": _d(r["report_date"]), "Type": core.rtype(r),
+        "Address": r["address"].replace("\n", ", "), "Contact": contact, "Phone": first.get("contact", ""), "Email": first.get("email", ""),
+        "Prepared by": r["prepared_by"], "Photos": len(item["photos"]),
         "Approved by (customer)": ", ".join(x for x in (r["cust_name"], r["cust_designation"]) if x),
-        "Customer mobile": r["cust_mobile"], "Customer email": r["cust_email"],
-        "Customer notified": item.get("notice") or ""})
+        "Customer mobile": r["cust_mobile"], "Customer email": r["cust_email"], "Customer notified": item.get("notice") or "",
+        "Remarks": str(r.get("remarks", "")).strip()}
+
+
+# Short column names for the installation checklist, numbered as on the paper form AVRIS/INST/R01.
+INST_COL = {"hardness": "10. Water hardness", "chlorine": "11. Residual chlorine", "valve": "12. Valve on gas holder",
+            "flexi": "13. Flexi hose holder to balloon", "pvc": "14. PVC gas pipe and water trap", "burner": "15. Burner in kitchen",
+            "booster": "16. Booster pump, controller, sensor", "cowdung": "17. Initial cow dung charged", "jacket": "18. Water jacket filled",
+            "crusher": "19. Crusher installed", "slurry": "20. Slurry pump installed", "iot": "21. IoT device installed",
+            "chugg": "22. CHUGG logo sticker", "avris": "23. AVRIS logo sticker", "contact": "24. Contact us sticker", "qr": "25. QR code sticker"}
+# Short column names for the post-installation plant checks.
+POST_CHECK_COL = {"chk_recirc": "Recirculation done", "chk_leak": "Leakage in plant / gas holder", "chk_water": "Water jacket level",
+                  "chk_crusher": "Food waste crusher", "chk_feed": "Inlet feed pump", "chk_sludge": "Sludge / recirculation pump",
+                  "chk_float": "Float switch", "chk_sensor": "Sensor and controller", "chk_booster": "Booster pump",
+                  "chk_stove": "Gas stove", "chk_iot": "IoT device"}
+
+
+def _inst_row(r):
+    out = {"Installation date": _d(r.get("install_date")), "Unloaded at site on": _d(r.get("unload_date")),
+           "Installed by": ", ".join(r.get("installers") or []), "Plant number": r.get("plant_no", ""),
+           "Plant description": r.get("plant_model", ""), "Site code": r.get("site_code", "")}
+    for k, n, lab, kind, _ in core.INST_CHECKS:
+        if kind == "reading":
+            val = str(r.get(f"ic_{k}_val", "")).strip()
+            src, meth = r.get(f"ic_{k}_source", ""), r.get(f"ic_{k}_method", "")
+            v = _join(f"{val} ppm" if val else "", f"Source: {src}" if src else "", f"Tested with {meth.lower()}" if meth else "", r.get(f"ic_{k}_note", ""))
+        else:
+            a, extra = r.get(f"ic_{k}", ""), []
+            if a == "Yes":
+                if k == "pvc":
+                    if str(r.get("ic_pvc_length", "")).strip():
+                        extra.append(f"Length {r['ic_pvc_length']} m")
+                    if r.get("ic_pvc_trap"):
+                        extra.append(f"Water trap fitted: {r['ic_pvc_trap']}")
+                if k == "cowdung" and str(r.get("ic_cowdung_qty", "")).strip():
+                    extra.append(f"{r['ic_cowdung_qty']} kg")
+                if k == "iot":
+                    if str(r.get("ic_iot_mail", "")).strip():
+                        extra.append(f"Mail ID: {r['ic_iot_mail'].strip()}")
+                    if str(r.get("ic_iot_devid", "")).strip():
+                        extra.append(f"Device ID: {r['ic_iot_devid'].strip()}")
+            elif a:
+                extra.append(r.get(f"ic_{k}_reason", ""))
+            v = _join(a, *extra, r.get(f"ic_{k}_note", ""))
+        out[INST_COL[k]] = v
+    for k, n, lab, _ in core.INST_STICKERS:
+        a, extra = r.get(f"st_{k}", ""), []
+        if a == "Yes":
+            if r.get(f"st_{k}_spot"):
+                extra.append(f"On {r[f'st_{k}_spot'].lower()}")
+            ok = r.get(f"st_{k}_ok", "")
+            if k == "contact" and ok:
+                extra.append("Details readable" if ok == "Yes" else "Details NOT readable")
+            if k == "qr" and ok:
+                extra.append("QR opens complaint page" if ok == "Yes" else "QR does NOT open complaint page")
+        elif a:
+            extra.append(r.get(f"st_{k}_reason", ""))
+        out[INST_COL[k]] = _join(a, *extra, r.get(f"st_{k}_note", ""))
+    sop = r.get("sop_ans", "")
+    out["26. SOP explained to"] = _join(sop, (r.get("sop_to", "") + (f" ({r['sop_desig']})" if str(r.get("sop_desig", "")).strip() else "")) if sop == "Yes" else "",
+                                        r.get("sop_copy", "") if sop == "Yes" else "")
+    fu = r.get("followup", "")
+    if fu == "Yes":
+        when = _d(r.get("followup_date")) or r.get("followup_when", "") or "date to be fixed"
+        out["27. Follow-up / pending work"] = _join(f"Yes, {when}", ", ".join(r.get("pending_pick") or []), r.get("pending_text", ""))
+    else:
+        out["27. Follow-up / pending work"] = "No pending work" if fu == "No" else ""
+    items = []
+    for k, lab, unit in core.INST_MATERIALS:
+        if k in (r.get("mat_pick") or []):
+            q = str(r.get(f"mat_{k}", "")).strip()
+            items.append(lab + (f" {q} {unit}" if q else ""))
+    if str(r.get("mat_other", "")).strip():
+        items.append(r["mat_other"].strip())
+    out["28. Materials handed over"] = "; ".join(items)
+    return out
+
+
+def _post_row(r, rc):
+    since, avg = core.hour_calc(r)
+    hh = lambda v: "" if core.hour_hours(v) is None else round(core.hour_hours(v), 3)
+    out = {"Visit reason": r.get("visit_reason", ""), "Problem reported": r.get("problem", ""),
+           "Installed on": _d(r.get("install_date")), "Commissioned on": _d(r.get("commission_date")),
+           "Complaint received on": _d(r.get("complaint_date")),
+           "Complaint by": ", ".join(x for x in (str(r.get("complaint_by", "")).strip(), str(r.get("complaint_mobile", "")).strip()) if x),
+           "Plant model": r.get("plant_model", ""), "Serial number": r.get("serial_no", ""),
+           "Number of bins": r.get("bins_count", ""), "Weight per bin (kg)": r.get("bin_kg", ""), "Waste per day (kg)": r.get("waste_kg", ""),
+           "Gas production": core._note(r.get("gas_flame", ""), r.get("gas_note", "")), "Gas used per day": core.gas_hours_line(r),
+           "Hour meter reading (hrs)": hh(r.get("hour_reading")), "Previous reading (hrs)": hh(r.get("prev_reading")) if r.get("prev_reading") else "",
+           "Previous reading date": _d(r.get("prev_reading_date")), "Meter reset": r.get("meter_reset", ""),
+           "Hours since last reading": "" if since is None else since, "Average hrs per day": "" if avg is None else avg}
+    for k, lab, _, _ in core.CHECKS:
+        out[POST_CHECK_COL[k]] = core._note(r.get(k, ""), r.get(k + "_note", ""))
+    out.update({"pH (paper)": r.get("ph_paper", ""), "pH (IoT)": r.get("ph_iot", ""), "Root cause": r.get("root_cause", ""),
+                "Action taken": "; ".join(core.action_items(r)), "Parts repaired": r.get("parts_repaired", ""),
+                "Parts replaced": r.get("parts_replaced", ""), "Internal action notes": r.get("action_internal", ""),
+                "Follow-up": core.followup_line(rc).replace(" \u2013 ", ", ")})
+    return out
+
+
+def cloud_row(item_json):
+    """One register row for Google Sheets. Each report type has its own register; the column names match
+    REPORT_COLS (pre-installation), INST_COLS and POST_COLS in cloud/Code.gs."""
+    item = json.loads(item_json)
+    r = full(item["data"])
+    rc = core_view(r, item["photos"])
+    row = _common_row(item, r, rc)
+    if core.is_inst(r):
+        row.update(_inst_row(r))
+    elif core.is_post(r):
+        row.update(_post_row(r, rc))
+    else:
+        space = f"{r['plant_l']} x {r['plant_w']}" if r["plant_l"] and r["plant_w"] else ""
+        row.update({"Site type": r["site_type"], "People served/day": r["served"], "Meals per day": core.meals_total(r) or "",
+                    "Waste per day (kg)": r["waste_kg"], "Recommended plant": core.effective_size(rc), "Plant space (ft)": space,
+                    "Distance to kitchen (m)": r["dist"], "Follow-up": core.followup_line(rc).replace(" \u2013 ", ", "),
+                    "Lead status": item.get("lead_status", "") if item.get("status") == "sent" else ""})
+    return json.dumps({k: (v if isinstance(v, (int, float)) and not isinstance(v, bool) else _cell(v)) for k, v in row.items()})
 
 
 def hour_row(item_json):
