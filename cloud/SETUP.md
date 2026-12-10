@@ -91,3 +91,17 @@ What changes:
 What changes:
 - Installation reports are numbered `Avris/CHUGG/I.R/001/26-27`, with their own counter. Their Drive folders start with `IR`. Until the script is updated, installation reports can be filled in and previewed but not generated.
 - Test data for employees is allowed or blocked in the script. When Bharath V changes it in the master tools, every device follows the next time it opens the tool or the home screen. Until he blocks it, employees may use test data.
+
+## 9. Three registers, one per report type (December 2026, protocol 6)
+
+1. Open the script, select everything in Code.gs and paste the new `cloud/Code.gs` over it. Keep your own `ADMIN_PASSWORD` line.
+2. Save. Pick the function `setup` and press Run. The log shows the links to the three new spreadsheets.
+3. Choose Deploy, Manage deployments, the pencil icon, Version: New version, Deploy. The URL stays the same.
+4. In the app: sign in as Bharath V and press Test connection. It should say script version 6, and the master tools show one link per register.
+
+What changes:
+- Pre-installation, Installation and Post-installation reports each go to their own spreadsheet in the `AVRIS Visit Reports` folder:
+  `AVRIS Visit Report Register - Pre-installation`, `- Installation` and `- Post-installation`.
+- Each spreadsheet has its own Reports, Numbers and Emails tabs. Hour metre readings are in the Post-installation one.
+- A register from an earlier version (the single `AVRIS Visit Report Register`) is left as it is and no longer written to.
+  Reports generated before this update stay in it; reports generated after it go to the new spreadsheets.

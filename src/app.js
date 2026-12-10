@@ -916,7 +916,7 @@
     const L = S.adminLinks || {};
     const link = (href, text) => (href ? h('a', { href, target: '_blank', rel: 'noopener', class: 'btn small' }, text) : null);
     const paint = (msg, ok) => out.replaceChildren(h('div', { class: 'notice ' + (ok ? 'ok' : ok === false ? 'warn' : ''), style: 'margin:0' }, msg),
-      h('div', { class: 'row', style: 'flex-wrap:wrap' }, link(L.sheet_url, 'Open register (Sheet)'), link(L.folder_url, 'Open Drive folder'), link(L.hour_sheet_url, 'Hour metre readings'),
+      h('div', { class: 'row', style: 'flex-wrap:wrap' }, ...(L.sheet_urls ? [link(L.sheet_urls.pre, 'Pre-installation register'), link(L.sheet_urls.inst, 'Installation register'), link(L.sheet_urls.post, 'Post-installation register')] : [link(L.sheet_url, 'Open register (Sheet)')]), link(L.folder_url, 'Open Drive folder'), link(L.hour_sheet_url, 'Hour metre readings'),
         btn('Test connection', '', test, { small: true })));
     const test = async () => {
       paint('Testing…');

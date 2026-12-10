@@ -8,7 +8,9 @@
  *   8. Keeps the testing switch (set by the master login) so every device shows or hides the test buttons together.
  *   2. Files each generated report in Drive: AVRIS Visit Reports / <FY> / <NNN - Customer> /
  *      (PDF, Word, CSV, report data, and a Photos folder).
- *   3. Keeps a register in Google Sheets (one row per report, plus a Numbers log).
+ *   3. Keeps three registers in Google Sheets, one per report type (pre-installation, installation,
+ *      post-installation). Each has a Reports tab (one row per report), a Numbers log and an Emails log;
+ *      the post-installation register also holds the Hour metre readings tab.
  *   4. Emails a report (PDF and Word attached) to the AVRIS team, and logs it in an Emails tab.
  *   5. Logs every post-installation hour metre reading in an "Hour metre readings" tab.
  *   6. Emails the customer that they approved the report (the report attached), with service@avristech.com always in Cc.
@@ -30,12 +32,18 @@
 
 const ACCESS_KEY = 'uY4o6hRcf25Z8S_Wg6mwRcNlW7wEoiaT';   // keep private; the app sends it with every request
 const ROOT_NAME = 'AVRIS Visit Reports';
-const SHEET_NAME = 'AVRIS Visit Report Register';
+const SHEET_NAMES = {   // one register spreadsheet per report type (protocol 6)
+  pre: 'AVRIS Visit Report Register - Pre-installation',
+  inst: 'AVRIS Visit Report Register - Installation',
+  post: 'AVRIS Visit Report Register - Post-installation',
+};
+const KINDS = ['pre', 'inst', 'post'];
+const KIND_LABEL = { pre: 'Pre-installation', inst: 'Installation', post: 'Post-installation' };
 const TZ = 'Asia/Kolkata';
 const PREFIX = 'Avris/CHUGG/S.A/';      // pre-installation
 const PREFIX_PI = 'Avris/CHUGG/P.I/';   // post-installation
 const PREFIX_IR = 'Avris/CHUGG/I.R/';   // installation report
-const PROTOCOL = 5;   // 5: installation reports (I.R numbers) and the shared testing switch
+const PROTOCOL = 6;   // 5: installation reports and the testing switch. 6: a separate register spreadsheet per report type
 // Master login in the app. Change it here, then Deploy, Manage deployments, edit, New version, Deploy.
 // The app never stores it; it is checked here on every master-login request.
 const ADMIN_PASSWORD = '';   // set the real password in the live script only
@@ -45,7 +53,7 @@ const CRM_EMAIL = 'service@avristech.com';   // the Cc address (named CRM_EMAIL 
 // Email to the AVRIS team. The app can only email these domains, plus the Google account that runs this script.
 // This stops the access key being used to send mail outside the company.
 const EMAIL_DOMAINS = ['avristech.com'];
-const OWNER_EMAIL = 'workinprogresss69@gmail.com';   // the Google account that runs this script (allowed for testing)
+const OWNER_EMAIL = 'avrisservice@gmail.com';   // the Google account that runs this script (allowed for testing)
 // Other addresses outside the domains above that may also receive reports.
 const EXTRA_EMAILS = ['abhinavrajakumar@gmail.com'];
 // true: reports can be emailed to any address. Set to false to allow only the lists above.
@@ -70,9 +78,11 @@ const NUMERIC = ['Seq', 'People served/day', 'Meals per day', 'Waste per day (kg
 
 /** Run once from the editor: creates the Drive folder and the register, and asks for permissions. */
 function setup() {
-  const s = ensure_();
-  Logger.log('Drive folder: ' + s.root.getUrl());
-  Logger.log('Register: ' + s.ss.getUrl());
+  KINDS.forEach(function (k) {
+    const s = ensure_(k);
+    if (k === 'pre') Logger.log('Drive folder: ' + s.root.getUrl());
+    Logger.log(KIND_LABEL[k] + ' register: ' + s.ss.getUrl());
+  });
   Logger.log('Emails left today: ' + MailApp.getRemainingDailyQuota());   // asks for the Send email permission
 }
 
@@ -108,13 +118,13 @@ function doPost(e) {
 // ------------------------------------------------------------------ operations
 function opPing_() {
   return withLock_(function () {
-    const s = ensure_();
+    const s = ensure_('pre'), si = ensure_('inst'), sp = ensure_('post');
     const fy = fyLabel_(new Date());
     let mail = '';
     try { mail = 'ok, ' + MailApp.getRemainingDailyQuota() + ' left today'; } catch (e) { mail = 'no permission: ' + e.message; }
-    const hs = hourSheet_(s);
-    return { ok: true, protocol: PROTOCOL, folder_url: s.root.getUrl(), sheet_url: s.ss.getUrl(), fy: fy, last_issued: lastSeq_(s, fy, PREFIX),
-      last_issued_post: lastSeq_(s, fy, PREFIX_PI), last_issued_inst: lastSeq_(s, fy, PREFIX_IR), test: testState_(), installers: namesGet_('INSTALLERS', DEFAULT_INSTALLERS), hour_sheet_url: s.ss.getUrl() + '#gid=' + hs.getSheetId(),
+    const hs = hourSheet_(sp);
+    return { ok: true, protocol: PROTOCOL, folder_url: s.root.getUrl(), sheet_url: s.ss.getUrl(), sheet_urls: sheetUrls_(s, si, sp), fy: fy, last_issued: lastSeq_(s, fy, PREFIX),
+      last_issued_post: lastSeq_(sp, fy, PREFIX_PI), last_issued_inst: lastSeq_(si, fy, PREFIX_IR), test: testState_(), installers: namesGet_('INSTALLERS', DEFAULT_INSTALLERS), hour_sheet_url: sp.ss.getUrl() + '#gid=' + hs.getSheetId(),
       email_domains: ALLOW_ANY_RECIPIENT ? [] : EMAIL_DOMAINS, email: mail };
   });
 }
@@ -123,8 +133,9 @@ function opPing_() {
 function opIssue_(req) {
   const draft = String(req.draft || '');
   if (!/^[a-f0-9]{8,64}$/.test(draft)) throw new Error('Bad report id.');
+  const kind = req.type === 'inst' ? 'inst' : req.type === 'post' ? 'post' : 'pre';
   return withLock_(function () {
-    const s = ensure_();
+    const s = ensure_(kind);
     const rows = s.num.getDataRange().getValues();
     for (let i = 1; i < rows.length; i++) {
       if (String(rows[i][3]) === draft) return { ok: true, number: String(rows[i][0]), seq: Number(rows[i][1]), fy: String(rows[i][2]), existing: true };
@@ -145,7 +156,7 @@ function opIssue_(req) {
 /** Makes (or finds) the report's Drive folder, names it, and clears its Photos folder ready for a fresh upload. */
 function opBegin_(req) {
   return withLock_(function () {
-    const s = ensure_();
+    const s = ensure_(kindOf_(req.number));
     const hit = findNumber_(s, req.number);
     const fy = String(hit.row[2]), seq = Number(hit.row[1]);
     const want = (String(req.number).indexOf(PREFIX_PI) === 0 ? 'PI ' : String(req.number).indexOf(PREFIX_IR) === 0 ? 'IR ' : '') + pad_(seq, 3) + ' - ' + (clean_(req.customer, 60) || 'Untitled');
@@ -168,7 +179,7 @@ function opBegin_(req) {
 
 /** Saves a batch of files. Each item: { sub: '' | 'Photos', name, mime, b64 }. A file with the same name is replaced. */
 function opFiles_(req) {
-  const s = ensure_();
+  const s = ensure_(kindOf_(req.number));
   const hit = findNumber_(s, req.number);
   const fid = String(hit.row[6] || '');
   if (!fid) throw new Error('The report folder does not exist yet.');
@@ -191,7 +202,7 @@ function opFiles_(req) {
 /** Adds or updates the register row for a report. Row values come from the app; links and counters come from here. */
 function opRow_(req) {
   return withLock_(function () {
-    const s = ensure_();
+    const s = ensure_(kindOf_(req.number));
     const hit = findNumber_(s, req.number);
     const seq = Number(hit.row[1]), fy = String(hit.row[2]);
     const folderUrl = String(hit.row[7] || '');
@@ -264,7 +275,7 @@ function opEmail_(req) {
   });
   try {
     withLock_(function () {
-      const s = ensure_();
+      const s = ensure_(kindOf_(req.number));
       let log = s.ss.getSheetByName('Emails');
       if (!log) { log = s.ss.insertSheet('Emails'); header_(log, EMAIL_LOG_COLS, []); }
       log.appendRow([stamp_(new Date()), String(req.number || ''), clean_(req.customer, 80), to.join(', '), subject,
@@ -325,7 +336,7 @@ function opNotify_(req) {
   MailApp.sendEmail({ to: to, cc: cc.join(','), subject: subject, body: String(req.text || ''), htmlBody: String(req.html || ''), attachments: blobs, name: EMAIL_FROM_NAME });
   try {
     withLock_(function () {
-      const s = ensure_();
+      const s = ensure_(kindOf_(req.number));
       let log = s.ss.getSheetByName('Emails');
       if (!log) { log = s.ss.insertSheet('Emails'); header_(log, EMAIL_LOG_COLS, []); }
       log.appendRow([stamp_(new Date()), String(req.number || ''), clean_(req.customer, 80), to + (cc.length ? ' (cc ' + cc.join(', ') + ')' : ''), 'Customer approval: ' + subject,
@@ -355,8 +366,9 @@ function adminOk_(req) {
 }
 function opAdmin_(req) {
   adminOk_(req);
-  const s = ensure_();
-  return { ok: true, sheet_url: s.ss.getUrl(), folder_url: s.root.getUrl(), hour_sheet_url: s.ss.getUrl() + '#gid=' + hourSheet_(s).getSheetId() };
+  const s = ensure_('pre'), si = ensure_('inst'), sp = ensure_('post');
+  return { ok: true, sheet_url: s.ss.getUrl(), sheet_urls: sheetUrls_(s, si, sp), folder_url: s.root.getUrl(),
+    hour_sheet_url: sp.ss.getUrl() + '#gid=' + hourSheet_(sp).getSheetId() };
 }
 /** Installer names: the tap buttons every device shows on the installation report. Names typed on a device
  *  arrive as suggestions; only the master login turns a suggestion into a button. */
@@ -412,19 +424,33 @@ function opSetTest_(req) {
   return { ok: true, test: testState_() };
 }
 
-/** Every row of the register (Reports tab), newest first, for the app's admin screen. */
+/** Every row of the three registers (Reports tabs), newest first, for the app's admin screen. */
 function opAdminList_(req) {
   adminOk_(req);
-  const s = ensure_();
-  const vals = s.rep.getDataRange().getDisplayValues();
-  const head = vals[0] || [];
-  const rows = vals.slice(1).filter(function (r) { return String(r[0] || '').trim(); }).map(function (r) {
-    const o = {};
-    head.forEach(function (k, i) { o[k] = r[i]; });
-    return o;
+  let rows = [];
+  const urls = {};
+  KINDS.forEach(function (k) {
+    const s = ensure_(k);
+    urls[k] = s.ss.getUrl();
+    const vals = s.rep.getDataRange().getDisplayValues();
+    const head = vals[0] || [];
+    vals.slice(1).forEach(function (r, n) {
+      if (!String(r[0] || '').trim()) return;
+      const o = {};
+      head.forEach(function (c, i) { o[c] = r[i]; });
+      if (!o['Type']) o['Type'] = KIND_LABEL[k];
+      o._t = when_(o['Last updated (IST)']) || when_(o['Generated at (IST)']); o._n = n;
+      rows.push(o);
+    });
   });
-  rows.reverse();
-  return { ok: true, columns: head, rows: rows.slice(0, 2000), sheet_url: s.ss.getUrl() };
+  rows.sort(function (a, b) { return (b._t - a._t) || (b._n - a._n); });
+  rows = rows.slice(0, 2000).map(function (o) { delete o._t; delete o._n; return o; });
+  return { ok: true, columns: REPORT_COLS, rows: rows, sheet_url: urls.pre, sheet_urls: urls };
+}
+/** dd/MM/yyyy HH:mm (as written by stamp_) to a sortable number. */
+function when_(v) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})/.exec(String(v || ''));
+  return m ? Number(m[3] + m[2] + m[1] + m[4] + m[5]) : 0;
 }
 
 // ------------------------------------------------------------------ helpers
@@ -434,21 +460,31 @@ function hourSheet_(s) {
   return sh;
 }
 
-function ensure_() {
+/** Which register a report number belongs to, from its prefix. */
+function kindOf_(number) {
+  const n = String(number || '');
+  return n.indexOf(PREFIX_IR) === 0 ? 'inst' : n.indexOf(PREFIX_PI) === 0 ? 'post' : 'pre';
+}
+function sheetUrls_(s, si, sp) { return { pre: s.ss.getUrl(), inst: si.ss.getUrl(), post: sp.ss.getUrl() }; }
+
+/** The Drive folder and one report type's register (kind: pre, inst or post), made on first use. */
+function ensure_(kind) {
+  kind = KINDS.indexOf(kind) >= 0 ? kind : 'pre';
   const props = PropertiesService.getScriptProperties();
   let root = null, ss = null;
-  const rid = props.getProperty('ROOT_ID'), sid = props.getProperty('SHEET_ID');
+  const rid = props.getProperty('ROOT_ID'), sid = props.getProperty('SHEET_ID_' + kind.toUpperCase());
   if (rid) { try { root = DriveApp.getFolderById(rid); if (root.isTrashed()) root = null; } catch (e) { root = null; } }
   if (!root) { root = DriveApp.createFolder(ROOT_NAME); props.setProperty('ROOT_ID', root.getId()); }
   if (sid) { try { ss = SpreadsheetApp.openById(sid); } catch (e) { ss = null; } }
   if (!ss) {
-    ss = SpreadsheetApp.create(SHEET_NAME);
-    props.setProperty('SHEET_ID', ss.getId());
+    ss = SpreadsheetApp.create(SHEET_NAMES[kind]);
+    props.setProperty('SHEET_ID_' + kind.toUpperCase(), ss.getId());
     DriveApp.getFileById(ss.getId()).moveTo(root);
     const rep = ss.getSheets()[0];
     rep.setName('Reports');
     header_(rep, REPORT_COLS, NUMERIC);
     header_(ss.insertSheet('Numbers'), NUMBER_COLS, ['Seq']);
+    if (kind === 'post') hourSheet_({ ss: ss });
   }
   const rep = ss.getSheetByName('Reports'), num = ss.getSheetByName('Numbers');
   if (!rep || !num) throw new Error('The register is missing its Reports or Numbers sheet.');
@@ -481,7 +517,7 @@ function lastSeq_(s, fy, prefix) {
 function findNumber_(s, number) {
   const rows = s.num.getDataRange().getValues();
   for (let i = 1; i < rows.length; i++) if (String(rows[i][0]) === String(number)) return { index: i, row: rows[i] };
-  throw new Error('That report number was not issued by this register.');
+  throw new Error('That report number was not issued by the ' + KIND_LABEL[kindOf_(number)] + ' register.');
 }
 
 function childFolder_(parent, name) {
