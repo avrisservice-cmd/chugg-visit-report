@@ -1388,11 +1388,9 @@ def build_pages(r, view="team"):
     people = _people_lines(r)
     size = effective_size(r)
     cap = size_cap(size)
-    kg, meals = num(r["waste_kg"]), meals_total(r)
-    per_meal = f"{round(kg * 1000 / meals)} g per meal" if kg and meals else "—"
     space = f"{r['plant_l']} × {r['plant_w']} ft" if r["plant_l"] and r["plant_w"] else "—"
     remarks = dash(r["remarks"]) if followup_open(r) else "—"
-    waste_rows, calc_rows = _waste_blocks(r, size, cap)
+    waste_rows, _ = _waste_blocks(r, size, cap)   # the calculated rows are no longer printed
 
     p1 = {"title": "Pre-installation Visit Report – CHUGG",
           "sub": [f"S.No: {no}    Visit: {fmt_date(r['visit_date'])}    Report: {_dt(r.get('report_date'))}", f"Name: {cust}"],
@@ -1426,8 +1424,6 @@ def build_pages(r, view="team"):
               ("row", "Non-veg share of waste", dash(r["nonveg"])),
               ("row", "Waste includes", includes_line(r)),
               ("row", "Segregated at source", dash(r["segregated"])),
-              ("sec", "Calculated"),
-              ("row", "Waste per meal", per_meal), *calc_rows,
           ]}
     p3 = {"title": None, "sub": [],
           "blocks": [("h", "Photographs"), ("photos", _photo_items(r)), ("h", "Recommendation")]
