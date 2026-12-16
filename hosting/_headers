@@ -1,0 +1,7 @@
+# Cloudflare Pages response headers (copied into dist/ by build.py).
+# The app is one HTML file: always check for a newer version, so phones get updates on the next open.
+/*
+  Cache-Control: no-cache
+  X-Robots-Tag: noindex, nofollow
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin

@@ -6,6 +6,11 @@ window.AVRIS_CLOUD_DEFAULT = {
   url: 'https://script.google.com/macros/s/AKfycbx2c3CgnNnzXsS6P63xdlOKZeB7VPkM0wLy0nK3upiG6LtAwQthSC2EIg4xTH8-DL9U/exec',
   key: 'uY4o6hRcf25Z8S_Wg6mwRcNlW7wEoiaT',
 };
+/* Where the app lives. AVRIS_HOME_URL is the Cloudflare Pages address (or the custom domain once it works).
+   A copy opened at an old address (Netlify) shows a banner pointing there, until AVRIS_OLD_UNTIL. */
+window.AVRIS_HOME_URL = window.AVRIS_HOME_URL || '';   // (a test can set it before this file loads)
+window.AVRIS_OLD_HOSTS = ['netlify.app'];
+window.AVRIS_OLD_UNTIL = '2026-12-30';
 /* Sentry crash reports (sentry.io, free Developer plan). Paste the project's DSN here; empty turns Sentry off. */
 window.AVRIS_SENTRY_DSN = window.AVRIS_SENTRY_DSN || '';   // (a test can set it before this file loads)
 /* Google Drive and Sheets connection. Talks to the Apps Script web app in cloud/Code.gs:

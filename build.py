@@ -43,10 +43,13 @@ def runtime_script():
 
 def app_version():
     """Build date (UTC) and the git commit, e.g. 2026.12.16-1a2b3c4. Shown in feedback, error rows and Sentry."""
-    try:
-        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=10).stdout.strip()
-    except Exception:
-        sha = ""
+    import os
+    sha = (os.environ.get("CF_PAGES_COMMIT_SHA") or os.environ.get("COMMIT_REF") or "")[:7]   # Cloudflare Pages, Netlify
+    if not sha:
+        try:
+            sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=10).stdout.strip()
+        except Exception:
+            sha = ""
     return datetime.now(timezone.utc).strftime("%Y.%m.%d") + "-" + (sha or "local")
 
 
@@ -73,6 +76,10 @@ def main():
     DIST.mkdir(exist_ok=True)
     out = DIST / "AVRIS_Visit_Report.html"
     out.write_text(html, encoding="utf-8")
+    (DIST / "index.html").write_text(html, encoding="utf-8")   # served at the site root (Cloudflare Pages and Netlify)
+    for name in ("_headers",):                                  # host settings kept with the app
+        if (ROOT / "hosting" / name).exists():
+            (DIST / name).write_text((ROOT / "hosting" / name).read_text(encoding="utf-8"), encoding="utf-8")
     print(f"{out}  {out.stat().st_size / 1e6:.1f} MB")
 
 

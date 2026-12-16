@@ -32,7 +32,16 @@ This reads `src/` and `vendor/pyodide/` and writes `dist/AVRIS_Visit_Report.html
 
 ## Hosting
 
-The same file works on any static host. On Netlify, drag it in renamed to `index.html`.
+The app is hosted on **Cloudflare Pages** (free, business use allowed, no badge), connected to this GitHub repo:
+build command `python3 build.py`, output folder `dist`, production branch `main`. Every push to `main` publishes.
+`build.py` writes `dist/index.html` and copies `hosting/_headers` (no-cache, so phones pick up a new version on the
+next open; noindex). The same file works on any static host.
+
+Moving from Netlify (December 2026): set `window.AVRIS_HOME_URL` in `src/cloud.js` to the new address. A copy opened at
+a `*.netlify.app` address then shows a banner with the new address and the date in `AVRIS_OLD_UNTIL`. Reports in
+progress and the outbox are kept per web address, so the banner tells staff to let everything upload and finish
+drafts first, or Download backup and restore it at the new address. Test: `python3 cloud/test/browser_hosting.py`.
+See `cloud/SETUP.md`, step 15.
 
 ## Google Drive and Sheets (numbering and filing)
 

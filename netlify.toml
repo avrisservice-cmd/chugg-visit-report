@@ -1,8 +1,9 @@
 # The app lives at the root of this repository and is built by a stdlib-only
 # Python script into one self-contained HTML file (dist/AVRIS_Visit_Report.html).
-# It's copied to index.html so it is served at the site root.
+# build.py also writes dist/index.html, served at the site root.
+# Netlify is being replaced by Cloudflare Pages (same command and folder); see cloud/SETUP.md, step 15.
 [build]
-  command = "python3 build.py && cp dist/AVRIS_Visit_Report.html dist/index.html"
+  command = "python3 build.py"
   publish = "dist"
 
 [build.environment]

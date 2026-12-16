@@ -161,9 +161,9 @@ What changes:
 
 1. Script properties (Project Settings, Script Properties), once:
    - `ADMIN_EMAIL`: where "New client to approve" emails go (Bharath V). Without it they go to avrisservice@gmail.com.
-   - `APP_URL`: the app's web address (the Netlify link). The approval email then links straight to the client in the app.
+   - `APP_URL`: the app's web address (the Cloudflare Pages address, or the custom domain; see step 15). The approval email then links straight to the client in the app.
 2. Paste the new `cloud/Code.gs`, Save, then **Deploy, Manage deployments**, the pencil, **New version**, **Deploy**.
-3. Publish the app (merge the branch so Netlify rebuilds). The app needs script version 9 for the client step.
+3. Publish the app (merge the branch into `main`; Cloudflare Pages rebuilds). The app needs script version 9 for the client step.
 
 What changes:
 - Every new report starts with **Which client?**: type the client ID, name or mobile number and tap the client. The
@@ -268,3 +268,20 @@ and `beforeSend` replaces the open report's customer details, every client name 
 email address. The SDK (8.55.2) is built into the app file (`vendor/sentry/`), so it works with poor signal.
 
 Tests: `node cloud/test/run.js` and `python3 cloud/test/browser_alerts.py` (made-up data only).
+
+## 15. Hosting on Cloudflare Pages (December 2026)
+
+1. dash.cloudflare.com, sign up (free) with avrisservice@gmail.com. **Workers & Pages**, **Create**, **Pages** tab,
+   **Connect to Git**, GitHub, authorise only the repo `avrisservice-cmd/chugg-visit-report`.
+2. Project name: e.g. `avris-visit-report` (address `https://avris-visit-report.pages.dev`). Production branch `main`.
+   Framework preset: None. Build command `python3 build.py`. Build output directory `dist`.
+   Environment variable `PYTHON_VERSION` = `3.13`. **Save and Deploy**.
+3. Settings, Builds: **Preview deployments: None** (previews of other branches would talk to the live script).
+4. In `src/cloud.js` set `window.AVRIS_HOME_URL` to the address and `AVRIS_OLD_UNTIL` to the last day of Netlify; push
+   to `main`. Both sites rebuild; the Netlify one now shows the "new address" banner.
+5. Script Properties: `APP_URL` = the new address.
+6. Custom domain (optional): Pages project, **Custom domains**, **Set up a domain**, e.g. `reports.avristech.com`. If
+   avristech.com's DNS stays with its current provider, add there: `CNAME  reports  avris-visit-report.pages.dev`
+   (TTL auto/3600). Cloudflare issues the certificate itself; it shows Active within minutes to a few hours.
+7. After the end date: Netlify, Site configuration, **Delete site** (or keep a `_redirects` file with
+   `/*  https://<new address>/:splat  301` for a while instead).

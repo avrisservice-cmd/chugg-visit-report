@@ -870,3 +870,10 @@ body.dark .cl-card, body.dark .cl-prev, body.dark .cl-item { border-color: var(-
 body.dark .fb-btn { border-color: var(--card); }
 .fb-log { white-space: pre-wrap; font: 11px/1.35 ui-monospace, Menlo, monospace; background: #f3f4f6; padding: 8px; max-height: 220px; overflow: auto; margin: 6px 0 0; }
 .fb-shot img { max-width: 100%; max-height: 180px; border: 2px solid var(--ink); display: block; margin-bottom: 6px; }
+
+/* ---------------------------------------------------------------- old address (Netlify): "the app has moved" */
+.moved { position: sticky; top: 0; z-index: 70; background: var(--ink); color: var(--ground); padding: 10px 14px; font-size: 14px; line-height: 1.35; }
+.moved .btn { color: var(--ink); background: var(--ground); border-color: var(--ground); height: 40px; flex: none; padding: 0 14px; text-decoration: none; display: inline-flex; align-items: center; }
+.moved .btn.primary { background: var(--green); border-color: var(--green); }
+.moved .hint { color: #d1d5db; }
+body.has-moved .outbox-badge { top: auto; bottom: 90px; }

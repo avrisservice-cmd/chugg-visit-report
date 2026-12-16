@@ -1360,6 +1360,39 @@
   }
   setTimeout(feedbackButton, 500);
 
+  // ---------------------------------------------------------------- moved: a copy opened at an old address (Netlify)
+  // Reports, drafts and the outbox are kept per web address, so they do not move by themselves. The banner says what
+  // to do first: let everything upload and finish the drafts, or download a backup and restore it at the new address.
+  const onOldHost = () => (window.AVRIS_OLD_HOSTS || []).some((d) => location.hostname === d || location.hostname.endsWith('.' + d));
+  async function movedBanner() {
+    const home = String(window.AVRIS_HOME_URL || '').replace(/\/+$/, '');
+    if (!home || !onOldHost()) return;
+    let drafts = 0, waiting = 0;
+    try { drafts = (await api('GET', '/api/reports?tab=drafts')).reports.length; } catch { /* not ready */ }
+    try { waiting = (await window.AvrisLocal.outbox()).items.length; } catch { /* not ready */ }
+    const until = new Date(String(window.AVRIS_OLD_UNTIL || '') + 'T23:59:00+05:30');
+    const day = isNaN(until) ? '' : `${until.getDate()} ${MON[until.getMonth()]} ${until.getFullYear()}`;
+    const clear = !drafts && !waiting;
+    const box = h('div', { id: 'moved', class: 'moved', role: 'region', 'aria-label': 'The app has moved' },
+      h('b', null, 'The AVRIS app has a new address.'), ' ',
+      h('span', null, `Use ${home.replace(/^https?:\/\//, '')} from now on${day ? '. This old address stops working after ' + day : ''}.`),
+      clear ? h('div', { class: 'row', style: 'gap:8px;margin-top:8px;flex-wrap:wrap' },
+        h('a', { class: 'btn small primary', href: home + '/' }, 'Open the new address'),
+        h('span', { class: 'hint', style: 'margin:0' }, 'Then sign in again and add it to your home screen. You can remove this one.'))
+        : h('div', { style: 'margin-top:6px' },
+          h('div', null, `Before you switch: ${[waiting ? `${waiting} item(s) still waiting to upload (keep the app open with internet until the badge goes)` : '', drafts ? `${drafts} report(s) in progress (finish and generate them here, or move them with a backup)` : ''].filter(Boolean).join('; ')}.`),
+          h('div', { class: 'row', style: 'gap:8px;margin-top:8px;flex-wrap:wrap' },
+            btn('Download backup', 'small', () => download('/api/backup', 'backup'), { small: true }),
+            h('a', { class: 'btn small', href: home + '/' }, 'Open the new address'),
+            h('span', { class: 'hint', style: 'margin:0' }, 'At the new address: sign in, then Profile, Restore backup.'))));
+    const old = document.getElementById('moved');
+    if (old) old.replaceWith(box); else document.body.prepend(box);
+    document.body.classList.add('has-moved');
+  }
+  setTimeout(movedBanner, 2500);
+  window.addEventListener('hashchange', () => setTimeout(movedBanner, 600));
+  window.addEventListener('avris-synced', () => setTimeout(movedBanner, 600));
+
   // Master login: the Feedback list. Mark items In progress or Fixed, with a reply.
   async function showAdminFeedback() {
     if (!isAdmin()) { location.replace('#/'); return; }
