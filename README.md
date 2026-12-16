@@ -185,3 +185,7 @@ A section opens only when every section before it is complete; trying earlier sh
 - **Master tools** start with Access at a glance (the same two lists), then **Testing (for every device)**: one switch kept in the Google script, so every device, employees included, shows or hides the test buttons. Test contacts are shared the same way.
 
 **Google script, protocol 5.** Needed for installation numbers and the shared testing switch: `cloud/SETUP.md`, step 8. Until it is updated, installation reports can be filled in and previewed but not generated, and the testing switch cannot be changed.
+
+## Master register built around clients (16 December 2026, protocol 8)
+
+The three register spreadsheets are replaced by one, **AVRIS CHUGG Master Register**: Clients (IDs `AVC-0001` onwards, issued by the script under a lock, never reused; merged clients keep their ID and point to the survivor), Reports (one row per report, linked to its client), Client View, Staff, the per-type detail tabs, Hour metre readings, Numbers, Outbox, Errors and Feedback. The script writes every cell by its header name. The access key and master password are now script properties, not code. Set-up: `cloud/SETUP.md`, step 10. Tests: `node cloud/test/run.js` (made-up data only). The app itself is unchanged in this step.

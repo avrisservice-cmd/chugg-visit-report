@@ -1,74 +1,69 @@
 /**
- * AVRIS Visit Report: numbering, Drive filing and register.
+ * AVRIS Visit Report: numbering, Drive filing and the client-based master register (protocol 8).
  *
  * What this does
- *   1. Issues the next report number, one shared counter per report type per financial year:
- *      pre-installation Avris/CHUGG/S.A/NNN/FY, post-installation Avris/CHUGG/P.I/NNN/FY,
- *      installation Avris/CHUGG/I.R/NNN/FY.
- *   8. Keeps the testing switch (set by the master login) so every device shows or hides the test buttons together.
- *   2. Files each generated report in Drive: AVRIS Visit Reports / <FY> / <NNN - Customer> /
- *      (PDF, Word, CSV, report data, and a Photos folder).
- *   3. Keeps three registers in Google Sheets, one per report type (pre-installation, installation,
- *      post-installation). Each has a Reports tab (one row per report), a Numbers log and an Emails log;
- *      the post-installation register also holds the Hour metre readings tab.
- *   4. Emails a report (PDF and Word attached) to the AVRIS team, and logs it in an Emails tab.
- *   5. Logs every post-installation hour metre reading in an "Hour metre readings" tab.
- *   6. Emails the customer that they approved the report (the report attached), with service@avristech.com always in Cc.
- *   7. Master login (protocol 4): checks the admin password and lists the register for the app's admin screen.
+ *   1. Issues the next report number, one counter per report type per financial year (restarts each 1 April):
+ *      pre-installation Avris/CHUGG/S.A/NNN/FY, installation Avris/CHUGG/I.R/NNN/FY, post-installation Avris/CHUGG/P.I/NNN/FY.
+ *   2. Files each generated report in Drive: AVRIS Visit Reports / <FY> / <NNN - Customer> / (PDF, Word, CSV, report data, Photos).
+ *   3. Keeps ONE master spreadsheet built around clients ("AVRIS CHUGG Master Register"):
+ *        Clients        one row per client site, ID AVC-0001, AVC-0002 ... issued here under a lock, never changed or reused
+ *        Reports        one row per report (Submission ID, Client ID, type, number, status, links, send status)
+ *        Client View    pick a client ID, see its details and every report (formulas only)
+ *        Staff          names, roles, mobiles
+ *        S.A / INST / P.I details   every field of each report type (the columns of the old registers)
+ *        Hour metre readings, Numbers (log of every number issued), Outbox (emails sent), Errors, Feedback
+ *   4. Emails reports and customer approvals, with service@avristech.com always in Cc, and logs them in Outbox.
+ *   5. Master login: checks the admin password, lists the register, approves and merges clients.
  *
- * Set-up (about five minutes, once)
- *   1. Go to script.google.com, choose New project, delete the sample code and paste this whole file.
- *   2. Press Save. Pick the function "setup" in the toolbar and press Run. Approve the permissions.
- *      (Google shows "This app isn't verified": choose Advanced, then Go to project. It is your own script.)
- *   3. Choose Deploy, New deployment, type Web app. Execute as: Me. Who has access: Anyone. Deploy.
- *   4. Copy the Web app URL. In the AVRIS app open Settings, Google Drive, paste the URL and the access key
- *      (the ACCESS_KEY line below), then Save and test.
+ * Every write finds its column by the header text in row 1, never by position, so a column moved by hand
+ * keeps working. Columns whose header cell is a formula (the Clients summary columns) are never written.
+ *
+ * Secrets are NOT in this file. Set them once in the script editor: Project Settings (gear icon),
+ * Script Properties, Add script property:
+ *   ACCESS_KEY      the key the app sends (same value as src/cloud.js)
+ *   ADMIN_PASSWORD  the master login password (8 characters or more)
  *
  * Changing this file later: Deploy, Manage deployments, edit (pencil), Version: New version, Deploy.
- * After adding the email feature, run "setup" once more from the editor so Google asks for the
- * "Send email as you" permission. Without it, Email to AVRIS team fails with a permission error.
- * The web app URL stays the same.
+ * Never "New deployment": that makes a new URL and every phone stops saving.
  */
 
-const ACCESS_KEY = 'uY4o6hRcf25Z8S_Wg6mwRcNlW7wEoiaT';   // keep private; the app sends it with every request
+const PROTOCOL = 8;   // 7: separate registers per type. 8: one master register built around client IDs
+const MASTER_NAME = 'AVRIS CHUGG Master Register';
+const MASTER_ID_DEFAULT = '1F9fmcnxBwYQcTvt4PdKpGIRQ91uEilrCAcv_pfHeMlo';   // used until the MASTER_ID script property is set
 const ROOT_NAME = 'AVRIS Visit Reports';
-const SHEET_NAMES = {   // one register spreadsheet per report type (protocol 6)
-  pre: 'AVRIS Visit Report Register - Pre-installation',
-  inst: 'AVRIS Visit Report Register - Installation',
-  post: 'AVRIS Visit Report Register - Post-installation',
-};
+const TZ = 'Asia/Kolkata';
+const PREFIX = { pre: 'Avris/CHUGG/S.A/', inst: 'Avris/CHUGG/I.R/', post: 'Avris/CHUGG/P.I/' };
+const COUNTER = { pre: 'counter:', inst: 'counter:IR:', post: 'counter:PI:' };   // script property keys (kept from earlier versions)
+const TYPE_CODE = { pre: 'S.A', inst: 'INST', post: 'P.I' };
 const KINDS = ['pre', 'inst', 'post'];
 const KIND_LABEL = { pre: 'Pre-installation', inst: 'Installation', post: 'Post-installation' };
-const TZ = 'Asia/Kolkata';
-const PREFIX = 'Avris/CHUGG/S.A/';      // pre-installation
-const PREFIX_PI = 'Avris/CHUGG/P.I/';   // post-installation
-const PREFIX_IR = 'Avris/CHUGG/I.R/';   // installation report
-const PROTOCOL = 7;   // 5: installation reports and the testing switch. 6: a separate register per report type. 7: each register has its own columns
-// Master login in the app. Change it here, then Deploy, Manage deployments, edit, New version, Deploy.
-// The app never stores it; it is checked here on every master-login request.
-const ADMIN_PASSWORD = '';   // set the real password in the live script only
-// Copied (Cc) on every report email, whatever the app sends.
-const CRM_EMAIL = 'service@avristech.com';   // the Cc address (named CRM_EMAIL for older copies)
+const DETAIL_TAB = { pre: 'S.A details', inst: 'INST details', post: 'P.I details' };
+const OLD_SHEET_PROP = { pre: 'SHEET_ID_PRE', inst: 'SHEET_ID_INST', post: 'SHEET_ID_POST' };   // the three registers of protocol 6-7
 
-// Email to the AVRIS team. The app can only email these domains, plus the Google account that runs this script.
-// This stops the access key being used to send mail outside the company.
+const CRM_EMAIL = 'service@avristech.com';   // always in Cc (named CRM_EMAIL for older copies)
 const EMAIL_DOMAINS = ['avristech.com'];
-const OWNER_EMAIL = 'avrisservice@gmail.com';   // the Google account that runs this script (allowed for testing)
-// Other addresses outside the domains above that may also receive reports.
-const EXTRA_EMAILS = ['abhinavrajakumar@gmail.com'];
-// true: reports can be emailed to any address. Set to false to allow only the lists above.
-const ALLOW_ANY_RECIPIENT = true;
+const OWNER_EMAIL = 'avrisservice@gmail.com';
+const EXTRA_EMAILS = [];
+const ALLOW_ANY_RECIPIENT = true;   // false: only EMAIL_DOMAINS, OWNER_EMAIL and EXTRA_EMAILS
 const EMAIL_FROM_NAME = 'AVRIS Site Visit Reports';
-const EMAIL_LOG_COLS = ['Sent at (IST)', 'Report no.', 'Customer', 'To', 'Subject', 'Attachments', 'Sent by'];
 
-const REPORT_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Visit date', 'Address', 'Site type', 'Contact', 'Phone', 'Email',
+// ------------------------------------------------------------------ tab layouts (header names are the contract)
+const CLIENT_COLS = ['Client ID', 'Status', 'Client name', 'Site name', 'Address', 'City', 'Contact person', 'Designation', 'Mobile', 'Email',
+  'CHUGG size', 'Created by', 'Created on', 'Approved by', 'Approved on', 'Notes', 'Merged into', 'Installed on', 'Commissioned on', 'Plant serial no.'];
+const REPORT_COLS = ['Submission ID', 'Client ID', 'Report type', 'Report number', 'Visit date', 'Visited by', 'Prepared by', 'Status',
+  'PDF link', 'Word link', 'Data JSON link', 'Email status', 'WhatsApp status', 'Created at', 'Updated at', 'Drive folder'];
+const NUMBER_COLS = ['Report no.', 'Seq', 'FY', 'Draft id', 'Issued at (IST)', 'Issued by', 'Folder id', 'Folder link'];
+const STAFF_COLS = ['Name', 'Role', 'Mobile', 'Email', 'Active'];
+const OUTBOX_COLS = ['Queued at (IST)', 'Channel', 'Report number', 'Client ID', 'To', 'Cc', 'Subject', 'Attachments', 'Status', 'Attempts',
+  'Last attempt (IST)', 'Error', 'Sent at (IST)', 'Sent by'];
+const ERROR_COLS = ['Logged at (IST)', 'Source', 'Operation', 'Report number', 'Client ID', 'Submission ID', 'User', 'Device', 'Message', 'Details'];
+const FEEDBACK_COLS = ['Submitted at (IST)', 'Submitted by', 'Role', 'Screen', 'Report number', 'Message', 'Status', 'Reply', 'Replied at (IST)'];
+
+// Detail tabs: every field the app sends, per report type (the columns of the earlier registers).
+const PRE_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Visit date', 'Address', 'Site type', 'Contact', 'Phone', 'Email',
   'People served/day', 'Meals per day', 'Waste per day (kg)', 'Recommended plant', 'Plant space (ft)', 'Distance to kitchen (m)',
   'Follow-up', 'Prepared by', 'Generated at (IST)', 'Record status', 'Lead status', 'Photos', 'Drive folder', 'PDF', 'Last updated (IST)',
-  // added in protocol 3 (kept at the end so older rows stay in their columns)
-  'Type', 'Report date', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified',
-  // added in protocol 7
-  'Remarks'];
-// Installation register columns: rows 1 to 28 of the paper form AVRIS/INST/R01, then sign-off and filing.
+  'Type', 'Report date', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified', 'Remarks'];
 const INST_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Installation date', 'Visit date', 'Report date', 'Unloaded at site on',
   'Installed by', 'Plant number', 'Plant description', 'Site code', 'Address', 'Contact', 'Phone', 'Email',
   '10. Water hardness', '11. Residual chlorine', '12. Valve on gas holder', '13. Flexi hose holder to balloon',
@@ -78,8 +73,6 @@ const INST_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Installation date', '
   '26. SOP explained to', '27. Follow-up / pending work', '28. Materials handed over',
   'Prepared by', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified', 'Remarks',
   'Photos', 'Type', 'Generated at (IST)', 'Record status', 'Drive folder', 'PDF', 'Last updated (IST)'];
-const INST_NUMERIC = ['Seq', 'Photos'];
-// Post-installation register columns: the service visit form, the hour metre, the 11 plant checks and the action taken.
 const POST_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Visit date', 'Report date', 'Visit reason', 'Problem reported',
   'Installed on', 'Commissioned on', 'Complaint received on', 'Complaint by', 'Plant model', 'Serial number',
   'Address', 'Contact', 'Phone', 'Email', 'Number of bins', 'Weight per bin (kg)', 'Waste per day (kg)',
@@ -90,28 +83,78 @@ const POST_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Visit date', 'Report 
   'pH (paper)', 'pH (IoT)', 'Root cause', 'Action taken', 'Parts repaired', 'Parts replaced', 'Internal action notes', 'Follow-up',
   'Prepared by', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified', 'Remarks',
   'Photos', 'Type', 'Generated at (IST)', 'Record status', 'Drive folder', 'PDF', 'Last updated (IST)'];
-const POST_NUMERIC = ['Seq', 'Number of bins', 'Weight per bin (kg)', 'Waste per day (kg)', 'Hour meter reading (hrs)',
-  'Previous reading (hrs)', 'Hours since last reading', 'Average hrs per day', 'Photos'];
+const DETAIL_COLS = { pre: PRE_COLS, inst: INST_COLS, post: POST_COLS };
+const DETAIL_NUMERIC = {
+  pre: ['Seq', 'People served/day', 'Meals per day', 'Waste per day (kg)', 'Distance to kitchen (m)', 'Photos'],
+  inst: ['Seq', 'Photos'],
+  post: ['Seq', 'Number of bins', 'Weight per bin (kg)', 'Waste per day (kg)', 'Hour meter reading (hrs)', 'Previous reading (hrs)',
+    'Hours since last reading', 'Average hrs per day', 'Photos'],
+};
 const HOUR_SHEET = 'Hour metre readings';
 const HOUR_COLS = ['Report no.', 'Customer', 'Plant model', 'Serial number', 'Visit date', 'Meter display', 'Previous meter display',
-  'Reading (hrs)', 'Previous reading (hrs)',
-  'Previous reading date', 'Meter reset', 'Hours since last reading', 'Average hrs per day', 'Hour metre photo', 'Drive folder',
-  'Prepared by', 'Record status', 'Logged at (IST)'];
+  'Reading (hrs)', 'Previous reading (hrs)', 'Previous reading date', 'Meter reset', 'Hours since last reading', 'Average hrs per day',
+  'Hour metre photo', 'Drive folder', 'Prepared by', 'Record status', 'Logged at (IST)'];
 const HOUR_NUMERIC = ['Reading (hrs)', 'Previous reading (hrs)', 'Hours since last reading', 'Average hrs per day'];
-const NUMBER_COLS = ['Report no.', 'Seq', 'FY', 'Draft id', 'Issued at (IST)', 'Issued by', 'Folder id', 'Folder link'];
-// Columns stored as numbers in the register; every other column is plain text (keeps dates and phone numbers as typed).
-const NUMERIC = ['Seq', 'People served/day', 'Meals per day', 'Waste per day (kg)', 'Distance to kitchen (m)', 'Photos'];
-const COLS_OF = { pre: REPORT_COLS, inst: INST_COLS, post: POST_COLS };
-const NUMERIC_OF = { pre: NUMERIC, inst: INST_NUMERIC, post: POST_NUMERIC };
 
-/** Run once from the editor: creates the Drive folder and the register, and asks for permissions. */
+const TABS = [   // name, columns, numeric columns (all others are stored as plain text)
+  ['Clients', CLIENT_COLS, []], ['Reports', REPORT_COLS, []], ['Staff', STAFF_COLS, []],
+  [DETAIL_TAB.pre, PRE_COLS, DETAIL_NUMERIC.pre], [DETAIL_TAB.inst, INST_COLS, DETAIL_NUMERIC.inst], [DETAIL_TAB.post, POST_COLS, DETAIL_NUMERIC.post],
+  [HOUR_SHEET, HOUR_COLS, HOUR_NUMERIC], ['Numbers', NUMBER_COLS, ['Seq']], ['Outbox', OUTBOX_COLS, []],
+  ['Errors', ERROR_COLS, []], ['Feedback', FEEDBACK_COLS, []],
+];
+const DATE_COLS = { Clients: ['Created on', 'Approved on', 'Installed on', 'Commissioned on'], Reports: ['Visit date', 'Created at', 'Updated at'] };
+
+// ------------------------------------------------------------------ set-up
+/** Run once from the editor after pasting this file: checks the secrets, opens the master register and
+ *  copies in any report the old registers have that the master does not (reports made before the switch). */
 function setup() {
-  KINDS.forEach(function (k) {
-    const s = ensure_(k);
-    if (k === 'pre') Logger.log('Drive folder: ' + s.root.getUrl());
-    Logger.log(KIND_LABEL[k] + ' register: ' + s.ss.getUrl());
-  });
+  secret_('ACCESS_KEY', 16);
+  const m = master_();
+  Logger.log('Master register: ' + m.ss.getUrl());
+  Logger.log('Drive folder: ' + root_().getUrl());
+  Logger.log(catchUp());
   Logger.log('Emails left today: ' + MailApp.getRemainingDailyQuota());   // asks for the Send email permission
+}
+
+/** Copies every report from the three earlier registers that is not yet in the master. Safe to run again. */
+function catchUp() {
+  return withLock_(function () {
+    const m = master_();
+    const props = PropertiesService.getScriptProperties();
+    const have = {};
+    tab_(m, 'Numbers').rows.forEach(function (r) { have[String(r['Report no.'])] = true; });
+    const haveRep = {};
+    tab_(m, 'Reports').rows.forEach(function (r) { haveRep[String(r['Report number'])] = true; });
+    let added = 0;
+    KINDS.forEach(function (k) {
+      const id = props.getProperty(OLD_SHEET_PROP[k]);
+      if (!id) return;
+      let old;
+      try { old = SpreadsheetApp.openById(id); } catch (e) { return; }
+      const nums = readTab_(old.getSheetByName('Numbers'));
+      const reps = readTab_(old.getSheetByName('Reports'));
+      const hours = readTab_(old.getSheetByName(HOUR_SHEET));
+      nums.forEach(function (n) {
+        const no = String(n['Report no.'] || '');
+        if (!no || have[no]) return;
+        appendObj_(tab_(m, 'Numbers'), n);
+        have[no] = true;
+      });
+      reps.forEach(function (r) {
+        const no = String(r['Report no.'] || '');
+        if (!no || haveRep[no]) return;
+        upsertObj_(tab_(m, DETAIL_TAB[k]), 'Report no.', no, r);
+        const h = hours.filter(function (x) { return String(x['Report no.']) === no; })[0];
+        if (h) upsertObj_(tab_(m, HOUR_SHEET), 'Report no.', no, h);
+        const num = nums.filter(function (x) { return String(x['Report no.']) === no; })[0] || {};
+        reportRow_(m, k, no, r, { draft: num['Draft id'], generated: !!r['Generated at (IST)'], void: r['Record status'] === 'Void',
+          folderId: num['Folder id'], folderUrl: num['Folder link'] || r['Drive folder'] });
+        haveRep[no] = true;
+        added++;
+      });
+    });
+    return 'Caught up: ' + added + ' report(s) copied from the earlier registers.';
+  });
 }
 
 function doGet() {
@@ -119,10 +162,10 @@ function doGet() {
 }
 
 function doPost(e) {
+  let req = {};
   try {
-    const req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    if (String(ACCESS_KEY).length < 16 || ACCESS_KEY.indexOf('__') === 0) throw new Error('The access key has not been set in the script.');
-    if (!same_(String(req.key || ''), ACCESS_KEY)) throw new Error('Wrong access key.');
+    req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (!same_(String(req.key || ''), secret_('ACCESS_KEY', 16))) throw new Error('Wrong access key.');
     switch (req.op) {
       case 'ping': return json_(opPing_());
       case 'issue': return json_(opIssue_(req));
@@ -136,65 +179,71 @@ function doPost(e) {
       case 'set_test': return json_(opSetTest_(req));
       case 'suggest_name': return json_(opSuggestName_(req));
       case 'names': return json_(opNames_(req));
+      case 'clients': return json_(opClients_(req));
+      case 'client_new': return json_(opClientNew_(req));
+      case 'client_approve': return json_(opClientApprove_(req));
+      case 'client_merge': return json_(opClientMerge_(req));
       default: throw new Error('Unknown request.');
     }
   } catch (err) {
-    return json_({ ok: false, error: String((err && err.message) || err) });
+    const msg = String((err && err.message) || err);
+    if (!/^Wrong (access key|master password)/.test(msg)) logError_('script', req.op, req.number, req.client_id, msg, req.by);
+    return json_({ ok: false, error: msg });
   }
 }
 
 // ------------------------------------------------------------------ operations
 function opPing_() {
-  return withLock_(function () {
-    const s = ensure_('pre'), si = ensure_('inst'), sp = ensure_('post');
-    const fy = fyLabel_(new Date());
-    let mail = '';
-    try { mail = 'ok, ' + MailApp.getRemainingDailyQuota() + ' left today'; } catch (e) { mail = 'no permission: ' + e.message; }
-    const hs = hourSheet_(sp);
-    return { ok: true, protocol: PROTOCOL, folder_url: s.root.getUrl(), sheet_url: s.ss.getUrl(), sheet_urls: sheetUrls_(s, si, sp), fy: fy, last_issued: lastSeq_(s, fy, PREFIX),
-      last_issued_post: lastSeq_(sp, fy, PREFIX_PI), last_issued_inst: lastSeq_(si, fy, PREFIX_IR), test: testState_(), installers: namesGet_('INSTALLERS', DEFAULT_INSTALLERS), hour_sheet_url: sp.ss.getUrl() + '#gid=' + hs.getSheetId(),
-      email_domains: ALLOW_ANY_RECIPIENT ? [] : EMAIL_DOMAINS, email: mail };
-  });
+  const m = master_();
+  const fy = fyLabel_(new Date());
+  let mail = '';
+  try { mail = 'ok, ' + MailApp.getRemainingDailyQuota() + ' left today'; } catch (e) { mail = 'no permission: ' + e.message; }
+  const url = m.ss.getUrl();
+  return { ok: true, protocol: PROTOCOL, folder_url: root_().getUrl(), sheet_url: url, sheet_urls: { pre: url, inst: url, post: url },
+    fy: fy, last_issued: lastSeq_(m, fy, 'pre'), last_issued_post: lastSeq_(m, fy, 'post'), last_issued_inst: lastSeq_(m, fy, 'inst'),
+    test: testState_(), installers: namesGet_('INSTALLERS', DEFAULT_INSTALLERS),
+    hour_sheet_url: url + '#gid=' + m.ss.getSheetByName(HOUR_SHEET).getSheetId(),
+    email_domains: ALLOW_ANY_RECIPIENT ? [] : EMAIL_DOMAINS, email: mail };
 }
 
 /** Issues the next number. Safe to repeat for the same draft id: the same number comes back. */
 function opIssue_(req) {
   const draft = String(req.draft || '');
   if (!/^[a-f0-9]{8,64}$/.test(draft)) throw new Error('Bad report id.');
-  const kind = req.type === 'inst' ? 'inst' : req.type === 'post' ? 'post' : 'pre';
+  const kind = kindOfType_(req.type);
   return withLock_(function () {
-    const s = ensure_(kind);
-    const rows = s.num.getDataRange().getValues();
-    for (let i = 1; i < rows.length; i++) {
-      if (String(rows[i][3]) === draft) return { ok: true, number: String(rows[i][0]), seq: Number(rows[i][1]), fy: String(rows[i][2]), existing: true };
-    }
+    const m = master_();
+    const nt = tab_(m, 'Numbers');
+    const hit = nt.rows.filter(function (r) { return String(r['Draft id']) === draft; })[0];
+    if (hit) return { ok: true, number: String(hit['Report no.']), seq: Number(hit['Seq']), fy: String(hit['FY']), existing: true };
     const fy = fyLabel_(new Date());
-    const post = req.type === 'post', inst = req.type === 'inst';
-    const prefix = inst ? PREFIX_IR : post ? PREFIX_PI : PREFIX;
-    const ckey = (inst ? 'counter:IR:' : post ? 'counter:PI:' : 'counter:') + fy;
     const props = PropertiesService.getScriptProperties();
-    const seq = Math.max(lastSeq_(s, fy, prefix), Number(props.getProperty(ckey) || 0)) + 1;
-    const number = prefix + pad_(seq, 3) + '/' + fy;
-    s.num.appendRow([number, seq, fy, draft, stamp_(new Date()), clean_(req.by, 60), '', '']);
+    const ckey = COUNTER[kind] + fy;
+    const seq = Math.max(lastSeq_(m, fy, kind), Number(props.getProperty(ckey) || 0)) + 1;
+    const number = PREFIX[kind] + pad_(seq, 3) + '/' + fy;
+    appendObj_(nt, { 'Report no.': number, 'Seq': seq, 'FY': fy, 'Draft id': draft, 'Issued at (IST)': stamp_(new Date()), 'Issued by': clean_(req.by, 60) });
     props.setProperty(ckey, String(seq));
-    return { ok: true, number: number, seq: seq, fy: fy, existing: false };
+    const cid = req.client_id ? resolveClient_(m, req.client_id) : '';
+    reportRow_(m, kind, number, { 'Prepared by': clean_(req.by, 60) }, { draft: draft, clientId: cid, status: 'Draft' });
+    return { ok: true, number: number, seq: seq, fy: fy, existing: false, client_id: cid };
   });
 }
 
 /** Makes (or finds) the report's Drive folder, names it, and clears its Photos folder ready for a fresh upload. */
 function opBegin_(req) {
   return withLock_(function () {
-    const s = ensure_(kindOf_(req.number));
-    const hit = findNumber_(s, req.number);
-    const fy = String(hit.row[2]), seq = Number(hit.row[1]);
-    const want = (String(req.number).indexOf(PREFIX_PI) === 0 ? 'PI ' : String(req.number).indexOf(PREFIX_IR) === 0 ? 'IR ' : '') + pad_(seq, 3) + ' - ' + (clean_(req.customer, 60) || 'Untitled');
+    const m = master_();
+    const nt = tab_(m, 'Numbers');
+    const hit = numberRow_(nt, req.number);
+    const kind = kindOf_(req.number);
+    const want = (kind === 'post' ? 'PI ' : kind === 'inst' ? 'IR ' : '') + pad_(Number(hit['Seq']), 3) + ' - ' + (clean_(req.customer, 60) || 'Untitled');
     let folder = null;
-    const fid = String(hit.row[6] || '');
+    const fid = String(hit['Folder id'] || '');
     if (fid) { try { folder = DriveApp.getFolderById(fid); } catch (e) { folder = null; } }
     if (folder && folder.isTrashed()) folder = null;
     if (!folder) {
-      folder = childFolder_(childFolder_(s.root, fy), want);
-      s.num.getRange(hit.index + 1, 7, 1, 2).setValues([[folder.getId(), folder.getUrl()]]);
+      folder = childFolder_(childFolder_(root_(), String(hit['FY'])), want);
+      setCells_(nt, hit._row, { 'Folder id': folder.getId(), 'Folder link': folder.getUrl() });
     } else if (folder.getName() !== want) {
       folder.setName(want);
     }
@@ -207,202 +256,275 @@ function opBegin_(req) {
 
 /** Saves a batch of files. Each item: { sub: '' | 'Photos', name, mime, b64 }. A file with the same name is replaced. */
 function opFiles_(req) {
-  const s = ensure_(kindOf_(req.number));
-  const hit = findNumber_(s, req.number);
-  const fid = String(hit.row[6] || '');
+  const m = master_();
+  const hit = numberRow_(tab_(m, 'Numbers'), req.number);
+  const fid = String(hit['Folder id'] || '');
   if (!fid) throw new Error('The report folder does not exist yet.');
   const folder = DriveApp.getFolderById(fid);
-  const items = req.items || [];
   const saved = [];
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
+  (req.items || []).forEach(function (it) {
     const name = fileName_(it.name);
     const target = it.sub === 'Photos' ? childFolder_(folder, 'Photos') : folder;
     const old = target.getFilesByName(name);
     while (old.hasNext()) old.next().setTrashed(true);
     const blob = Utilities.newBlob(Utilities.base64Decode(String(it.b64 || '')), String(it.mime || 'application/octet-stream'), name);
-    const f = target.createFile(blob);
-    saved.push({ name: name, url: f.getUrl() });
-  }
+    saved.push({ name: name, url: target.createFile(blob).getUrl() });
+  });
   return { ok: true, saved: saved };
 }
 
-/** Adds or updates the register row for a report. Row values come from the app; links and counters come from here. */
+/** Adds or updates a report: its detail row, its Reports row (with the client), and the hour metre row. */
 function opRow_(req) {
   return withLock_(function () {
-    const s = ensure_(kindOf_(req.number));
-    const hit = findNumber_(s, req.number);
-    const seq = Number(hit.row[1]), fy = String(hit.row[2]);
-    const folderUrl = String(hit.row[7] || '');
-    let pdfUrl = '';
-    const fid = String(hit.row[6] || '');
-    if (fid) {
-      try {
-        const it = DriveApp.getFolderById(fid).getFiles();
-        while (it.hasNext()) { const f = it.next(); if (/\.pdf$/i.test(f.getName())) { pdfUrl = f.getUrl(); break; } }
-      } catch (e) { /* folder gone: leave the link blank */ }
-    }
-    const cols = COLS_OF[s.kind], numeric = NUMERIC_OF[s.kind];
-    const head = s.head;   // the sheet's own header row: cells are written by column name, never by position
-    const rows = s.rep.getDataRange().getValues();
-    let at = -1;
-    for (let i = 1; i < rows.length; i++) if (String(rows[i][0]) === String(req.number)) { at = i; break; }
-    const prev = at >= 0 ? rows[at] : [];
-    const src = req.row || {};
+    const m = master_();
+    const kind = kindOf_(req.number);
+    const hit = numberRow_(tab_(m, 'Numbers'), req.number);
+    const folderUrl = String(hit['Folder link'] || ''), fid = String(hit['Folder id'] || '');
+    const links = folderLinks_(fid);
+    const dt = tab_(m, DETAIL_TAB[kind]);
+    const prev = dt.rows.filter(function (r) { return String(r['Report no.']) === String(req.number); })[0] || {};
     const now = stamp_(new Date());
-    const out = head.map(function (c, k) {
-      let v;
-      if (c === 'Report no.') v = req.number;
-      else if (c === 'Seq') v = seq;
-      else if (c === 'FY') v = fy;
-      else if (c === 'Generated at (IST)') v = (prev[k] && String(prev[k])) || (req.generated ? now : '');
-      else if (c === 'Record status') v = req.void ? 'Void' : 'Active';
-      else if (c === 'Drive folder') v = folderUrl;
-      else if (c === 'PDF') v = pdfUrl;
-      else if (c === 'Last updated (IST)') v = now;
-      else if (src[c] !== undefined && src[c] !== null) v = src[c];
-      else v = cols.indexOf(c) >= 0 ? '' : (prev[k] === undefined ? '' : prev[k]);   // a column added by hand keeps its value
-      if (numeric.indexOf(c) >= 0) { const n = Number(String(v).replace(/,/g, '')); v = String(v) !== '' && isFinite(n) ? n : String(v); }
-      else v = String(v);
-      return v;
-    });
-    const r = at >= 0 ? at + 1 : s.rep.getLastRow() + 1;
-    s.rep.getRange(r, 1, 1, out.length).setValues([out]);
-    if (req.hour) hourRow_(s, req, folderUrl, fid);
-    return { ok: true, sheet_url: s.ss.getUrl(), row: r };
+    const src = req.row || {};
+    const row = {};
+    Object.keys(src).forEach(function (c) { if (src[c] !== undefined && src[c] !== null) row[c] = src[c]; });
+    row['Report no.'] = req.number; row['Seq'] = hit['Seq']; row['FY'] = hit['FY'];
+    row['Generated at (IST)'] = (prev['Generated at (IST)'] && String(prev['Generated at (IST)'])) || (req.generated ? now : '');
+    row['Record status'] = req.void ? 'Void' : 'Active';
+    row['Drive folder'] = folderUrl; row['PDF'] = links.pdf; row['Last updated (IST)'] = now;
+    const r = upsertObj_(dt, 'Report no.', req.number, row);
+    const cid = reportRow_(m, kind, req.number, row, { draft: hit['Draft id'], clientId: req.client_id, generated: req.generated, void: req.void,
+      folderId: fid, folderUrl: folderUrl, links: links });
+    if (req.hour) {
+      const h = {};
+      Object.keys(req.hour).forEach(function (c) { h[c] = req.hour[c]; });
+      h['Report no.'] = req.number; h['Hour metre photo'] = links.meter; h['Drive folder'] = folderUrl;
+      h['Record status'] = req.void ? 'Void' : 'Active'; h['Logged at (IST)'] = now;
+      upsertObj_(tab_(m, HOUR_SHEET), 'Report no.', req.number, h);
+    }
+    return { ok: true, sheet_url: m.ss.getUrl(), row: r, client_id: cid };
   });
 }
 
-/** Emails the report (PDF and Word attached) to the AVRIS team. Subject and body are built by the app. */
+/** Emails the report (PDF and Word attached). Subject and body are built by the app. */
 function opEmail_(req) {
-  const owner = OWNER_EMAIL.toLowerCase();
-  const to = [];
-  (req.to || []).forEach(function (a) {
-    a = String(a || '').trim().toLowerCase();
-    if (!a) return;
-    if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[a-z]{2,}$/.test(a)) throw new Error('"' + a + '" is not an email address.');
-    const dom = a.split('@')[1];
-    if (!ALLOW_ANY_RECIPIENT && a !== owner && EXTRA_EMAILS.indexOf(a) < 0 && EMAIL_DOMAINS.indexOf(dom) < 0) {
-      throw new Error(a + ' is outside AVRIS. Reports can be emailed to @' + EMAIL_DOMAINS.join(', @') + ' addresses only.');
-    }
-    if (to.indexOf(a) < 0) to.push(a);
-  });
+  const to = recipients_(req.to, true);
   if (!to.length) throw new Error('Add at least one email address.');
   if (to.length > 20) throw new Error('Send to 20 people or fewer at a time.');
   const subject = clean_(req.subject, 200) || 'AVRIS site visit report';
-  let total = 0;
-  const blobs = (req.attachments || []).map(function (f) {
-    const bytes = Utilities.base64Decode(String(f.b64 || ''));
-    total += bytes.length;
-    return Utilities.newBlob(bytes, String(f.mime || 'application/octet-stream'), fileName_(f.name));
-  });
-  if (total > 20 * 1024 * 1024) throw new Error('The attachments are larger than 20 MB, which Gmail cannot send. Use the Drive folder link instead.');
+  const blobs = blobs_(req.attachments, 'application/octet-stream', 'The attachments are larger than 20 MB, which Gmail cannot send. Use the Drive folder link instead.');
   const left = MailApp.getRemainingDailyQuota();
   if (left < to.length) throw new Error('The daily email limit of this Google account has been reached. Try again tomorrow.');
   const cc = ccList_(req.cc, to);
-  MailApp.sendEmail({
-    to: to.join(','), cc: cc.join(','), subject: subject, body: String(req.text || ''), htmlBody: String(req.html || ''),
-    attachments: blobs, name: EMAIL_FROM_NAME, replyTo: clean_(req.reply_to, 120).indexOf('@') > 0 ? String(req.reply_to).trim() : undefined,
-  });
-  try {
-    withLock_(function () {
-      const s = ensure_(kindOf_(req.number));
-      let log = s.ss.getSheetByName('Emails');
-      if (!log) { log = s.ss.insertSheet('Emails'); header_(log, EMAIL_LOG_COLS, []); }
-      log.appendRow([stamp_(new Date()), String(req.number || ''), clean_(req.customer, 80), to.join(', '), subject,
-        blobs.map(function (b) { return b.getName(); }).join(', '), clean_(req.by, 60)]);
-    });
-  } catch (e) { /* the email went; a log failure must not report it as failed */ }
+  MailApp.sendEmail({ to: to.join(','), cc: cc.join(','), subject: subject, body: String(req.text || ''), htmlBody: String(req.html || ''),
+    attachments: blobs, name: EMAIL_FROM_NAME, replyTo: clean_(req.reply_to, 120).indexOf('@') > 0 ? String(req.reply_to).trim() : undefined });
+  logOutbox_(req, to, cc, subject, blobs);
   return { ok: true, sent_to: to, cc: cc, remaining: left - to.length };
 }
 
-/** Adds or updates the report's row in the Hour metre readings tab (post-installation reports). */
-function hourRow_(s, req, folderUrl, fid) {
-  const sh = hourSheet_(s);
-  let photoUrl = '';
-  if (fid) {
-    try {
-      const it = childFolder_(DriveApp.getFolderById(fid), 'Photos').getFiles();
-      while (it.hasNext()) { const f = it.next(); if (/^Hour metre photo\./i.test(f.getName())) { photoUrl = f.getUrl(); break; } }
-    } catch (e) { /* folder gone: leave the link blank */ }
-  }
-  const src = req.hour || {};
-  const out = HOUR_COLS.map(function (c) {
-    let v;
-    if (c === 'Report no.') v = req.number;
-    else if (c === 'Hour metre photo') v = photoUrl;
-    else if (c === 'Drive folder') v = folderUrl;
-    else if (c === 'Record status') v = req.void ? 'Void' : 'Active';
-    else if (c === 'Logged at (IST)') v = stamp_(new Date());
-    else v = src[c] === undefined || src[c] === null ? '' : src[c];
-    if (HOUR_NUMERIC.indexOf(c) >= 0) { const n = Number(String(v).replace(/,/g, '')); v = String(v) !== '' && isFinite(n) ? n : String(v); }
-    else v = String(v);
-    return v;
-  });
-  const rows = sh.getDataRange().getValues();
-  let at = -1;
-  for (let i = 1; i < rows.length; i++) if (String(rows[i][0]) === String(req.number)) { at = i; break; }
-  sh.getRange(at >= 0 ? at + 1 : sh.getLastRow() + 1, 1, 1, out.length).setValues([out]);
-}
-
-/** Emails the approval notice (customer copy attached) to everyone in Sent to: the customer, CRM and any others. */
+/** Emails the approval notice (customer copy attached) to the customer and anyone else in Sent to. */
 function opNotify_(req) {
-  const list = (Array.isArray(req.to) ? req.to : String(req.to || '').split(/[,;\s]+/))
-    .map(function (a) { return String(a || '').trim().toLowerCase(); }).filter(function (a) { return a; });
+  const list = recipients_(Array.isArray(req.to) ? req.to : String(req.to || '').split(/[,;\s]+/), false);
   if (!list.length) throw new Error('No email address to send to.');
   if (list.length > 15) throw new Error('Too many addresses.');
-  list.forEach(function (a) { if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[a-z]{2,}$/.test(a)) throw new Error('"' + a + '" is not an email address.'); });
-  const to = list.join(',');
   const subject = clean_(req.subject, 200) || 'AVRIS visit report approved';
-  let total = 0;
-  const blobs = (req.attachments || []).map(function (f) {
-    const bytes = Utilities.base64Decode(String(f.b64 || ''));
-    total += bytes.length;
-    return Utilities.newBlob(bytes, String(f.mime || 'application/pdf'), fileName_(f.name));
-  });
-  if (total > 20 * 1024 * 1024) throw new Error('The report is larger than 20 MB, which Gmail cannot send.');
+  const blobs = blobs_(req.attachments, 'application/pdf', 'The report is larger than 20 MB, which Gmail cannot send.');
   const left = MailApp.getRemainingDailyQuota();
   if (left < 1) throw new Error('The daily email limit of this Google account has been reached. Try again tomorrow.');
   const cc = ccList_(req.cc, list);
-  MailApp.sendEmail({ to: to, cc: cc.join(','), subject: subject, body: String(req.text || ''), htmlBody: String(req.html || ''), attachments: blobs, name: EMAIL_FROM_NAME });
-  try {
-    withLock_(function () {
-      const s = ensure_(kindOf_(req.number));
-      let log = s.ss.getSheetByName('Emails');
-      if (!log) { log = s.ss.insertSheet('Emails'); header_(log, EMAIL_LOG_COLS, []); }
-      log.appendRow([stamp_(new Date()), String(req.number || ''), clean_(req.customer, 80), to + (cc.length ? ' (cc ' + cc.join(', ') + ')' : ''), 'Customer approval: ' + subject,
-        blobs.map(function (b) { return b.getName(); }).join(', '), clean_(req.by, 60)]);
-    });
-  } catch (e) { /* the email went; a log failure must not report it as failed */ }
+  MailApp.sendEmail({ to: list.join(','), cc: cc.join(','), subject: subject, body: String(req.text || ''), htmlBody: String(req.html || ''), attachments: blobs, name: EMAIL_FROM_NAME });
+  logOutbox_(req, list, cc, 'Customer approval: ' + subject, blobs);
   return { ok: true, sent_to: list, cc: cc, remaining: left - 1 };
 }
 
-/** Cc: service@avristech.com always, plus any valid addresses the app asked for that are not already in To. */
-function ccList_(want, to) {
-  const out = [];
-  [CRM_EMAIL].concat(Array.isArray(want) ? want : []).forEach(function (a) {
-    a = String(a || '').trim().toLowerCase();
-    if (a && /^[^\s@,;<>]+@[^\s@,;<>]+\.[a-z]{2,}$/.test(a) && to.indexOf(a) < 0 && out.indexOf(a) < 0) out.push(a);
+// ------------------------------------------------------------------ clients
+/** List of clients for the app's picker (merged clients are left out; their reports belong to the survivor). */
+function opClients_(req) {
+  const m = master_();
+  const out = tab_(m, 'Clients').rows.filter(function (c) { return c['Client ID'] && c['Status'] !== 'Merged'; }).map(function (c) {
+    return { id: String(c['Client ID']), status: String(c['Status']), name: String(c['Client name']), site: String(c['Site name'] || ''),
+      city: String(c['City'] || ''), address: String(c['Address'] || ''), contact: String(c['Contact person'] || ''),
+      designation: String(c['Designation'] || ''), mobile: String(c['Mobile'] || ''), email: String(c['Email'] || ''), size: String(c['CHUGG size'] || '') };
   });
-  return out.slice(0, 10);
+  return { ok: true, clients: out };
+}
+
+/** Any signed-in user can add a client. It starts as Provisional until the master login approves it. */
+function opClientNew_(req) {
+  const c = req.client || {};
+  const name = clean_(c.name, 120);
+  if (!name) throw new Error('Type the client name.');
+  return withLock_(function () {
+    const m = master_();
+    const id = newClient_(m, { 'Client name': name, 'Site name': clean_(c.site, 120), 'Address': String(c.address || '').trim().slice(0, 400),
+      'City': clean_(c.city, 60), 'Contact person': clean_(c.contact, 80), 'Designation': clean_(c.designation, 60),
+      'Mobile': mobile_(c.mobile), 'Email': String(c.email || '').trim().toLowerCase().slice(0, 120), 'CHUGG size': clean_(c.size, 30),
+      'Notes': String(c.notes || '').trim().slice(0, 500) }, clean_(req.by, 60) || 'App');
+    return { ok: true, client_id: id };
+  });
+}
+
+function opClientApprove_(req) {
+  adminOk_(req);
+  return withLock_(function () {
+    const m = master_();
+    const t = tab_(m, 'Clients');
+    const c = clientRow_(t, req.client_id);
+    if (c['Status'] === 'Merged') throw new Error(c['Client ID'] + ' was merged into ' + c['Merged into'] + '.');
+    setCells_(t, c._row, { 'Status': 'Active', 'Approved by': 'Bharath V', 'Approved on': today_() });
+    return { ok: true };
+  });
+}
+
+/** Merges one client into another. The merged client keeps its ID, gets Status Merged and a pointer to the survivor;
+ *  clients already merged into it are re-pointed, so a pointer never leads to another merged client. */
+function opClientMerge_(req) {
+  adminOk_(req);
+  return withLock_(function () {
+    const m = master_();
+    const t = tab_(m, 'Clients');
+    const from = clientRow_(t, req.from), into = clientRow_(t, resolveClient_(m, req.into));
+    if (from['Client ID'] === into['Client ID']) throw new Error('A client cannot be merged into itself.');
+    const note = [String(from['Notes'] || ''), 'Merged into ' + into['Client ID'] + ' on ' + stamp_(new Date())].filter(String).join('. ');
+    setCells_(t, from._row, { 'Status': 'Merged', 'Merged into': into['Client ID'], 'Notes': note });
+    t.rows.forEach(function (c) { if (String(c['Merged into']) === from['Client ID']) setCells_(t, c._row, { 'Merged into': into['Client ID'] }); });
+    return { ok: true, into: into['Client ID'] };
+  });
+}
+
+/** Issues the next client ID under the caller's lock. The high-water mark is kept in a script property as well as
+ *  read from the sheet, so a deleted row never frees its ID. */
+function newClient_(m, fields, by) {
+  const t = tab_(m, 'Clients');
+  const props = PropertiesService.getScriptProperties();
+  let max = Number(props.getProperty('CLIENT_SEQ') || 0);
+  t.rows.forEach(function (c) { const n = /^AVC-(\d+)$/.exec(String(c['Client ID'])); if (n) max = Math.max(max, Number(n[1])); });
+  const id = 'AVC-' + pad_(max + 1, 4);
+  props.setProperty('CLIENT_SEQ', String(max + 1));
+  const row = {};
+  Object.keys(fields).forEach(function (k) { row[k] = fields[k]; });
+  row['Client ID'] = id; row['Status'] = 'Provisional'; row['Created by'] = by; row['Created on'] = today_();
+  appendObj_(t, row);
+  return id;
+}
+
+/** A client ID as given, or its survivor when it was merged. Throws when the ID does not exist. */
+function resolveClient_(m, id) {
+  const t = tab_(m, 'Clients');
+  let c = clientRow_(t, id);
+  for (let i = 0; i < 10 && c['Status'] === 'Merged' && c['Merged into']; i++) c = clientRow_(t, c['Merged into']);
+  return String(c['Client ID']);
+}
+
+/** Finds the client of a report the app sent without a client ID: same name AND same mobile number.
+ *  Names are compared without case, spaces or punctuation, against "Client name" and "Client name Site name".
+ *  When nothing matches on both, a new Provisional client is made for the master login to check. */
+function matchClient_(m, kind, no, row, by) {
+  const name = norm_(row['Customer']);
+  const mob = mobile_(row['Customer mobile'] || row['Phone']);
+  if (!name) return '';
+  const t = tab_(m, 'Clients');
+  const hits = t.rows.filter(function (c) {
+    if (c['Status'] === 'Merged') return false;
+    const names = [norm_(c['Client name']), norm_(String(c['Client name']) + ' ' + String(c['Site name'] || ''))];
+    return names.indexOf(name) >= 0 && mob && mobile_(c['Mobile']) === mob;
+  });
+  if (hits.length === 1) return String(hits[0]['Client ID']);
+  const contact = String(row['Approved by (customer)'] || row['Contact'] || '');
+  return newClient_(m, {
+    'Client name': clean_(row['Customer'], 120), 'Address': String(row['Address'] || '').slice(0, 400),
+    'Contact person': contact.split(/[,(]/)[0].trim(), 'Designation': ((/,\s*(.+)$/.exec(contact) || /\(([^)]+)\)/.exec(contact) || [])[1] || '').trim(),
+    'Mobile': mob, 'Email': String(row['Customer email'] || row['Email'] || '').toLowerCase(),
+    'CHUGG size': String(row['Recommended plant'] || row['Plant model'] || row['Plant description'] || ''),
+    'Notes': 'Made automatically from report ' + no + (hits.length > 1 ? ' (' + hits.length + ' clients matched; check for duplicates)' : ' (no client matched on name and mobile)'),
+  }, clean_(by, 60) || 'App');
+}
+
+/** Adds or updates the Reports row of one report. Returns its client ID. */
+function reportRow_(m, kind, no, row, o) {
+  const t = tab_(m, 'Reports');
+  const prev = t.rows.filter(function (r) { return String(r['Report number']) === String(no); })[0] || {};
+  let cid = String(prev['Client ID'] || '');
+  if (o.clientId) cid = resolveClient_(m, o.clientId);
+  if (!cid && (row['Customer'])) cid = matchClient_(m, kind, no, row, row['Prepared by']);
+  const sent = notified_(row['Customer notified']);
+  const links = o.links || folderLinks_(o.folderId);
+  const status = o.void ? 'Void' : o.generated ? 'Completed' : (o.status || prev['Status'] || 'Draft');
+  const out = {
+    'Submission ID': prev['Submission ID'] || uuid_(o.draft), 'Client ID': cid, 'Report type': TYPE_CODE[kind], 'Report number': no,
+    'Status': status, 'Updated at': new Date(),
+  };
+  if (row['Visit date']) out['Visit date'] = date_(row['Visit date']);
+  if (row['Prepared by']) out['Prepared by'] = row['Prepared by'];
+  const vby = kind === 'inst' ? row['Installed by'] : row['Prepared by'];
+  if (vby) out['Visited by'] = vby;
+  if (links.pdf) out['PDF link'] = links.pdf;
+  if (links.word) out['Word link'] = links.word;
+  if (links.json) out['Data JSON link'] = links.json;
+  if (o.folderUrl) out['Drive folder'] = o.folderUrl;
+  if (row['Customer notified'] !== undefined) { out['Email status'] = sent.email; out['WhatsApp status'] = sent.whatsapp; }
+  if (!prev['Created at']) out['Created at'] = row['Generated at (IST)'] ? date_(row['Generated at (IST)']) : new Date();
+  upsertObj_(t, 'Report number', no, out);
+  if (cid && o.generated) fillBlanks_(m, cid, row);
+  return cid;
+}
+
+/** Fills empty contact fields of a client from a report. Never overwrites what is already there. */
+function fillBlanks_(m, cid, row) {
+  const t = tab_(m, 'Clients');
+  const c = clientRow_(t, cid);
+  const contact = String(row['Approved by (customer)'] || '');
+  const want = { 'Contact person': contact.split(',')[0].trim(), 'Designation': (contact.split(',')[1] || '').trim(),
+    'Mobile': mobile_(row['Customer mobile']), 'Email': String(row['Customer email'] || '').toLowerCase(),
+    'CHUGG size': String(row['Recommended plant'] || row['Plant model'] || row['Plant description'] || '') };
+  const set = {};
+  Object.keys(want).forEach(function (k) { if (want[k] && !String(c[k] || '').trim()) set[k] = want[k]; });
+  if (Object.keys(set).length) setCells_(t, c._row, set);
 }
 
 // ------------------------------------------------------------------ master login
 function adminOk_(req) {
-  if (!ADMIN_PASSWORD || String(ADMIN_PASSWORD).length < 8) throw new Error('The master password has not been set in the script.');
-  if (!same_(String(req.password || ''), String(ADMIN_PASSWORD))) {
+  const pw = secret_('ADMIN_PASSWORD', 8);
+  if (!same_(String(req.password || ''), pw)) {
     Utilities.sleep(1200);   // slows down guessing
     throw new Error('Wrong master password.');
   }
 }
 function opAdmin_(req) {
   adminOk_(req);
-  const s = ensure_('pre'), si = ensure_('inst'), sp = ensure_('post');
-  return { ok: true, sheet_url: s.ss.getUrl(), sheet_urls: sheetUrls_(s, si, sp), folder_url: s.root.getUrl(),
-    hour_sheet_url: sp.ss.getUrl() + '#gid=' + hourSheet_(sp).getSheetId() };
+  const m = master_();
+  const url = m.ss.getUrl();
+  return { ok: true, sheet_url: url, sheet_urls: { pre: url, inst: url, post: url }, folder_url: root_().getUrl(),
+    hour_sheet_url: url + '#gid=' + m.ss.getSheetByName(HOUR_SHEET).getSheetId() };
 }
-/** Installer names: the tap buttons every device shows on the installation report. Names typed on a device
- *  arrive as suggestions; only the master login turns a suggestion into a button. */
+
+/** Every report (from the three detail tabs, with its client ID), newest first, for the app's admin screen. */
+function opAdminList_(req) {
+  adminOk_(req);
+  const m = master_();
+  const cidOf = {};
+  tab_(m, 'Reports').rows.forEach(function (r) { cidOf[String(r['Report number'])] = String(r['Client ID'] || ''); });
+  let rows = [];
+  KINDS.forEach(function (k) {
+    const sh = m.ss.getSheetByName(DETAIL_TAB[k]);
+    const vals = sh.getDataRange().getDisplayValues();
+    const head = (vals[0] || []).map(function (x) { return String(x).trim(); });
+    vals.slice(1).forEach(function (r, n) {
+      if (!String(r[0] || '').trim()) return;
+      const o = {};
+      head.forEach(function (c, i) { if (c) o[c] = r[i]; });
+      if (!o['Type']) o['Type'] = KIND_LABEL[k];
+      o['Client ID'] = cidOf[o['Report no.']] || '';
+      o._t = when_(o['Last updated (IST)']) || when_(o['Generated at (IST)']); o._n = n;
+      rows.push(o);
+    });
+  });
+  rows.sort(function (a, b) { return (b._t - a._t) || (b._n - a._n); });
+  rows = rows.slice(0, 2000).map(function (o) { delete o._t; delete o._n; return o; });
+  const url = m.ss.getUrl();
+  return { ok: true, columns: PRE_COLS, rows: rows, sheet_url: url, sheet_urls: { pre: url, inst: url, post: url } };
+}
+
+/** Installer names: the tap buttons every device shows on the installation report. */
 const DEFAULT_INSTALLERS = ['Deepak Marimuthu', 'Deepak Kumar T', 'Gonesh', 'Devendran', 'Nor Bahadur'];
 function namesGet_(key, dflt) {
   const v = PropertiesService.getScriptProperties().getProperty(key);
@@ -424,7 +546,6 @@ function opSuggestName_(req) {
     return { ok: true };
   });
 }
-/** Master only: list names and suggestions, add a button, remove one, or dismiss a suggestion. */
 function opNames_(req) {
   adminOk_(req);
   return withLock_(function () {
@@ -437,12 +558,9 @@ function opNames_(req) {
     return { ok: true, installers: list, suggestions: sug };
   });
 }
-
-/** The testing switch, shared by every device. Employees read it with ping; only the master login can change it. */
 function testState_() {
   const p = PropertiesService.getScriptProperties();
-  return { on: p.getProperty('TEST_MODE') !== '0', mobile:   // on = employees may use test data (allowed until the master blocks it)
-    p.getProperty('TEST_MOBILE') || '', email: p.getProperty('TEST_EMAIL') || '',
+  return { on: p.getProperty('TEST_MODE') !== '0', mobile: p.getProperty('TEST_MOBILE') || '', email: p.getProperty('TEST_EMAIL') || '',
     by: p.getProperty('TEST_BY') || '', at: p.getProperty('TEST_AT') || '' };
 }
 function opSetTest_(req) {
@@ -455,139 +573,264 @@ function opSetTest_(req) {
   return { ok: true, test: testState_() };
 }
 
-/** Every row of the three registers (Reports tabs), newest first, for the app's admin screen. */
-function opAdminList_(req) {
-  adminOk_(req);
-  let rows = [];
-  const urls = {};
-  KINDS.forEach(function (k) {
-    const s = ensure_(k);
-    urls[k] = s.ss.getUrl();
-    const vals = s.rep.getDataRange().getDisplayValues();
-    const head = vals[0] || [];
-    vals.slice(1).forEach(function (r, n) {
-      if (!String(r[0] || '').trim()) return;
-      const o = {};
-      head.forEach(function (c, i) { o[c] = r[i]; });
-      if (!o['Type']) o['Type'] = KIND_LABEL[k];
-      o._t = when_(o['Last updated (IST)']) || when_(o['Generated at (IST)']); o._n = n;
-      rows.push(o);
-    });
+// ------------------------------------------------------------------ sheet access by header name
+let MASTER_ = null;
+/** The master spreadsheet; every tab is checked and any missing column is added at the end (rows never shift). */
+function master_() {
+  if (MASTER_) return MASTER_;
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('MASTER_ID') || MASTER_ID_DEFAULT;
+  let ss;
+  try { ss = SpreadsheetApp.openById(id); } catch (e) { throw new Error('The master register (' + MASTER_NAME + ') cannot be opened. Check the MASTER_ID script property.'); }
+  if (!props.getProperty('MASTER_ID')) props.setProperty('MASTER_ID', id);
+  TABS.forEach(function (t) {
+    let sh = ss.getSheetByName(t[0]);
+    if (!sh) { sh = ss.insertSheet(t[0]); header_(sh, t[1], t[2]); }
+    else syncHeader_(sh, t[1], t[2]);
   });
-  rows.sort(function (a, b) { return (b._t - a._t) || (b._n - a._n); });
-  rows = rows.slice(0, 2000).map(function (o) { delete o._t; delete o._n; return o; });
-  return { ok: true, columns: REPORT_COLS, rows: rows, sheet_url: urls.pre, sheet_urls: urls };   // every register shares the columns the admin list shows
+  MASTER_ = { ss: ss, cache: {} };
+  return MASTER_;
 }
-/** dd/MM/yyyy HH:mm (as written by stamp_) to a sortable number. */
-function when_(v) {
-  const m = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})/.exec(String(v || ''));
-  return m ? Number(m[3] + m[2] + m[1] + m[4] + m[5]) : 0;
+
+/** A tab's rows as objects keyed by header (with _row, the 1-based sheet row). Cached for one request. */
+function tab_(m, name) {
+  if (m.cache[name]) return m.cache[name];
+  const sh = m.ss.getSheetByName(name);
+  const lastCol = Math.max(sh.getLastColumn(), 1);
+  const head = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (x) { return String(x || '').trim(); });
+  const formulas = sh.getRange(1, 1, 1, lastCol).getFormulas()[0];
+  const col = {};
+  head.forEach(function (c, i) { if (c && !(c in col)) col[c] = i + 1; });
+  const ro = {};   // header cells that are formulas: their columns are filled by the sheet, never written
+  head.forEach(function (c, i) { if (formulas[i]) ro[c] = true; });
+  const data = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, lastCol).getValues() : [];
+  const rows = [];
+  data.forEach(function (r, i) {
+    if (r.every(function (v) { return v === '' || v === null; })) return;
+    const o = { _row: i + 2 };
+    head.forEach(function (c, j) { if (c && !(c in o)) o[c] = r[j]; });
+    rows.push(o);
+  });
+  const t = { sh: sh, name: name, col: col, ro: ro, rows: rows, numeric: numericOf_(name) };
+  m.cache[name] = t;
+  return t;
+}
+function numericOf_(name) { const t = TABS.filter(function (x) { return x[0] === name; })[0]; return t ? t[2] : []; }
+function readTab_(sh) {
+  if (!sh || sh.getLastRow() < 2) return [];
+  const v = sh.getDataRange().getValues();
+  const head = v[0].map(function (x) { return String(x || '').trim(); });
+  return v.slice(1).filter(function (r) { return String(r[0] || '').trim(); }).map(function (r) {
+    const o = {}; head.forEach(function (c, i) { if (c) o[c] = r[i]; }); return o;
+  });
+}
+
+/** Writes the given fields into one row, cell by header name. Unknown names and formula columns are skipped.
+ *  Neighbouring columns are written together. */
+function setCells_(t, row, obj) {
+  const cells = [];
+  Object.keys(obj).forEach(function (k) {
+    if (k.charAt(0) === '_' || !(k in t.col) || t.ro[k]) return;
+    cells.push([t.col[k], value_(t, k, obj[k])]);
+  });
+  cells.sort(function (a, b) { return a[0] - b[0]; });
+  for (let i = 0; i < cells.length;) {
+    let j = i;
+    while (j + 1 < cells.length && cells[j + 1][0] === cells[j][0] + 1) j++;
+    t.sh.getRange(row, cells[i][0], 1, j - i + 1).setValues([cells.slice(i, j + 1).map(function (c) { return c[1]; })]);
+    i = j + 1;
+  }
+  const hit = t.rows.filter(function (r) { return r._row === row; })[0];
+  if (hit) Object.keys(obj).forEach(function (k) { if (k in t.col && !t.ro[k]) hit[k] = obj[k]; });
+}
+function appendObj_(t, obj) {
+  const row = Math.max(t.sh.getLastRow(), t.rows.reduce(function (a, r) { return Math.max(a, r._row); }, 1)) + 1;
+  const o = { _row: row };
+  Object.keys(obj).forEach(function (k) { if (k in t.col) o[k] = obj[k]; });
+  t.rows.push(o);
+  setCells_(t, row, obj);
+  return row;
+}
+function upsertObj_(t, key, val, obj) {
+  const hit = t.rows.filter(function (r) { return String(r[key]) === String(val); })[0];
+  if (hit) { setCells_(t, hit._row, obj); return hit._row; }
+  return appendObj_(t, obj);
+}
+function value_(t, k, v) {
+  if (v === undefined || v === null) return '';
+  if (v instanceof Date) return v;
+  if ((DATE_COLS[t.name] || []).indexOf(k) >= 0) return date_(v) || String(v);
+  if (t.numeric.indexOf(k) >= 0) { const n = Number(String(v).replace(/,/g, '')); return String(v) !== '' && isFinite(n) ? n : String(v); }
+  return String(v);
+}
+function clientRow_(t, id) {
+  const c = t.rows.filter(function (r) { return String(r['Client ID']) === String(id || '').trim().toUpperCase(); })[0];
+  if (!c) throw new Error('There is no client ' + id + '.');
+  return c;
+}
+function numberRow_(t, number) {
+  const hit = t.rows.filter(function (r) { return String(r['Report no.']) === String(number); })[0];
+  if (!hit) throw new Error('That report number was not issued by the register.');
+  return hit;
+}
+
+/** Keeps a tab's header in line with the expected columns. An empty tab gets the full header; one with rows
+ *  keeps its columns and gets any missing ones added at the end, so existing rows never shift. */
+function syncHeader_(sh, cols, numeric) {
+  const lastCol = Math.max(sh.getLastColumn(), 1);
+  const head = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (x) { return String(x || '').trim(); });
+  if (head.every(function (x) { return !x; })) { header_(sh, cols, numeric); return; }
+  const add = cols.filter(function (c) { return head.indexOf(c) < 0; });
+  if (!add.length) return;
+  let end = head.length; while (end && !head[end - 1]) end--;
+  if (sh.getMaxColumns() < end + add.length) sh.insertColumnsAfter(sh.getMaxColumns(), end + add.length - sh.getMaxColumns());
+  sh.getRange(1, end + 1, 1, add.length).setValues([add]).setFontWeight('bold');
+  add.forEach(function (c, i) { if (numeric.indexOf(c) < 0) sh.getRange(1, end + 1 + i, sh.getMaxRows(), 1).setNumberFormat('@'); });
+}
+function header_(sheet, cols, numeric) {
+  if (sheet.getMaxColumns() < cols.length) sheet.insertColumnsAfter(sheet.getMaxColumns(), cols.length - sheet.getMaxColumns());
+  sheet.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
+  sheet.setFrozenRows(1);
+  cols.forEach(function (c, i) { if (numeric.indexOf(c) < 0) sheet.getRange(1, i + 1, sheet.getMaxRows(), 1).setNumberFormat('@'); });
 }
 
 // ------------------------------------------------------------------ helpers
-function hourSheet_(s) {
-  let sh = s.ss.getSheetByName(HOUR_SHEET);
-  if (!sh) { sh = s.ss.insertSheet(HOUR_SHEET); header_(sh, HOUR_COLS, HOUR_NUMERIC); }
-  return sh;
-}
-
-/** Which register a report number belongs to, from its prefix. */
-function kindOf_(number) {
-  const n = String(number || '');
-  return n.indexOf(PREFIX_IR) === 0 ? 'inst' : n.indexOf(PREFIX_PI) === 0 ? 'post' : 'pre';
-}
-function sheetUrls_(s, si, sp) { return { pre: s.ss.getUrl(), inst: si.ss.getUrl(), post: sp.ss.getUrl() }; }
-
-/** The Drive folder and one report type's register (kind: pre, inst or post), made on first use. */
-function ensure_(kind) {
-  kind = KINDS.indexOf(kind) >= 0 ? kind : 'pre';
+function root_() {
   const props = PropertiesService.getScriptProperties();
-  let root = null, ss = null;
-  const rid = props.getProperty('ROOT_ID'), sid = props.getProperty('SHEET_ID_' + kind.toUpperCase());
-  if (rid) { try { root = DriveApp.getFolderById(rid); if (root.isTrashed()) root = null; } catch (e) { root = null; } }
-  if (!root) { root = DriveApp.createFolder(ROOT_NAME); props.setProperty('ROOT_ID', root.getId()); }
-  if (sid) { try { ss = SpreadsheetApp.openById(sid); } catch (e) { ss = null; } }
-  if (!ss) {
-    ss = SpreadsheetApp.create(SHEET_NAMES[kind]);
-    props.setProperty('SHEET_ID_' + kind.toUpperCase(), ss.getId());
-    DriveApp.getFileById(ss.getId()).moveTo(root);
-    const rep = ss.getSheets()[0];
-    rep.setName('Reports');
-    header_(rep, COLS_OF[kind], NUMERIC_OF[kind]);
-    header_(ss.insertSheet('Numbers'), NUMBER_COLS, ['Seq']);
-    if (kind === 'post') hourSheet_({ ss: ss });
-  }
-  const rep = ss.getSheetByName('Reports'), num = ss.getSheetByName('Numbers');
-  if (!rep || !num) throw new Error('The register is missing its Reports or Numbers sheet.');
-  const head = syncHeader_(rep, COLS_OF[kind], NUMERIC_OF[kind]);
-  return { root: root, ss: ss, rep: rep, num: num, kind: kind, head: head };
+  const rid = props.getProperty('ROOT_ID');
+  if (rid) { try { const f = DriveApp.getFolderById(rid); if (!f.isTrashed()) return f; } catch (e) { /* gone: make a new one */ } }
+  const f = DriveApp.createFolder(ROOT_NAME);
+  props.setProperty('ROOT_ID', f.getId());
+  return f;
 }
-
-/** Makes the Reports header match this register's columns. An empty register gets the full header; one with
- *  reports keeps its columns and gets any missing ones added at the end, so existing rows never shift. */
-function syncHeader_(rep, cols, numeric) {
-  const lastCol = Math.max(rep.getLastColumn(), 1);
-  let head = rep.getRange(1, 1, 1, lastCol).getValues()[0].map(function (x) { return String(x || '').trim(); });
-  while (head.length && !head[head.length - 1]) head.pop();
-  const same = head.length === cols.length && cols.every(function (c, i) { return head[i] === c; });
-  if (same) return head;
-  if (rep.getLastRow() <= 1) {   // no reports yet: lay out the right columns
-    rep.getRange(1, 1, 1, Math.max(lastCol, cols.length)).clearContent();
-    header_(rep, cols, numeric);
-    return cols.slice();
-  }
-  const add = cols.filter(function (c) { return head.indexOf(c) < 0; });
-  if (add.length) {
-    rep.getRange(1, head.length + 1, 1, add.length).setValues([add]).setFontWeight('bold').setNumberFormat('@');
-    add.forEach(function (c, i) { if (numeric.indexOf(c) < 0) rep.getRange(1, head.length + 1 + i, rep.getMaxRows(), 1).setNumberFormat('@'); });
-    head = head.concat(add);
-  }
-  return head;
+function secret_(name, min) {
+  const v = String(PropertiesService.getScriptProperties().getProperty(name) || '');
+  if (v.length < min) throw new Error('The script property ' + name + ' has not been set (Project Settings, Script Properties).');
+  return v;
 }
-
-function header_(sheet, cols, numeric) {
-  sheet.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
-  sheet.setFrozenRows(1);
-  cols.forEach(function (c, i) {
-    if (numeric.indexOf(c) < 0) sheet.getRange(1, i + 1, sheet.getMaxRows(), 1).setNumberFormat('@');
+/** Links to the PDF, Word file, report data and hour metre photo in a report folder. */
+function folderLinks_(fid) {
+  const out = { pdf: '', word: '', json: '', meter: '' };
+  if (!fid) return out;
+  try {
+    const folder = DriveApp.getFolderById(fid);
+    const it = folder.getFiles();
+    while (it.hasNext()) {
+      const f = it.next(), n = f.getName();
+      if (!out.pdf && /\.pdf$/i.test(n)) out.pdf = f.getUrl();
+      else if (!out.word && /\.docx$/i.test(n)) out.word = f.getUrl();
+      else if (!out.json && /^report data\.json$/i.test(n)) out.json = f.getUrl();
+    }
+    const p = childFolder_(folder, 'Photos').getFiles();
+    while (p.hasNext()) { const f = p.next(); if (/^Hour metre photo\./i.test(f.getName())) { out.meter = f.getUrl(); break; } }
+  } catch (e) { /* folder gone: leave the links blank */ }
+  return out;
+}
+/** "WhatsApp +91... (2026-12-11); Email a@b.com (2026-12-11)" to send-status texts. */
+function notified_(v) {
+  const s = String(v || '');
+  const pick = function (re) { const m = re.exec(s); return m ? 'Sent ' + m[2].split('-').reverse().join('/') + ' to ' + m[1] : 'Not recorded'; };
+  return { whatsapp: pick(/WhatsApp\s+(\S+)\s+\((\d{4}-\d{2}-\d{2})\)/i), email: pick(/Email\s+(\S+)\s+\((\d{4}-\d{2}-\d{2})\)/i) };
+}
+function logOutbox_(req, to, cc, subject, blobs) {
+  try {
+    withLock_(function () {
+      const m = master_();
+      let cid = '';
+      try { cid = String((tab_(m, 'Reports').rows.filter(function (r) { return String(r['Report number']) === String(req.number || ''); })[0] || {})['Client ID'] || ''); } catch (e) { cid = ''; }
+      const now = stamp_(new Date());
+      appendObj_(tab_(m, 'Outbox'), { 'Queued at (IST)': now, 'Channel': 'Email', 'Report number': String(req.number || ''), 'Client ID': cid,
+        'To': to.join(', '), 'Cc': cc.join(', '), 'Subject': subject, 'Attachments': blobs.map(function (b) { return b.getName(); }).join(', '),
+        'Status': 'Sent', 'Attempts': '1', 'Last attempt (IST)': now, 'Sent at (IST)': now, 'Sent by': clean_(req.by, 60) });
+    });
+  } catch (e) { /* the email went; a log failure must not report it as failed */ }
+}
+function logError_(source, op, number, clientId, message, by) {
+  try {
+    const m = master_();
+    appendObj_(tab_(m, 'Errors'), { 'Logged at (IST)': stamp_(new Date()), 'Source': source, 'Operation': String(op || ''),
+      'Report number': String(number || ''), 'Client ID': String(clientId || ''), 'User': clean_(by, 60), 'Message': String(message).slice(0, 500) });
+  } catch (e) { /* never let logging hide the real error */ }
+}
+function recipients_(list, restrict) {
+  const owner = OWNER_EMAIL.toLowerCase(), out = [];
+  (list || []).forEach(function (a) {
+    a = String(a || '').trim().toLowerCase();
+    if (!a) return;
+    if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[a-z]{2,}$/.test(a)) throw new Error('"' + a + '" is not an email address.');
+    if (restrict && !ALLOW_ANY_RECIPIENT && a !== owner && EXTRA_EMAILS.indexOf(a) < 0 && EMAIL_DOMAINS.indexOf(a.split('@')[1]) < 0) {
+      throw new Error(a + ' is outside AVRIS. Reports can be emailed to @' + EMAIL_DOMAINS.join(', @') + ' addresses only.');
+    }
+    if (out.indexOf(a) < 0) out.push(a);
   });
-  sheet.getRange(1, 1, 1, cols.length).setNumberFormat('@');
+  return out;
 }
-
-function lastSeq_(s, fy, prefix) {
-  const rows = s.num.getDataRange().getValues();
+function blobs_(list, mime, tooBig) {
+  let total = 0;
+  const out = (list || []).map(function (f) {
+    const bytes = Utilities.base64Decode(String(f.b64 || ''));
+    total += bytes.length;
+    return Utilities.newBlob(bytes, String(f.mime || mime), fileName_(f.name));
+  });
+  if (total > 20 * 1024 * 1024) throw new Error(tooBig);
+  return out;
+}
+/** Cc: service@avristech.com always, plus any valid addresses the app asked for that are not already in To. */
+function ccList_(want, to) {
+  const out = [];
+  [CRM_EMAIL].concat(Array.isArray(want) ? want : []).forEach(function (a) {
+    a = String(a || '').trim().toLowerCase();
+    if (a && /^[^\s@,;<>]+@[^\s@,;<>]+\.[a-z]{2,}$/.test(a) && to.indexOf(a) < 0 && out.indexOf(a) < 0) out.push(a);
+  });
+  return out.slice(0, 10);
+}
+function lastSeq_(m, fy, kind) {
   let max = 0;
-  for (let i = 1; i < rows.length; i++) {
-    if (String(rows[i][2]) === fy && String(rows[i][0]).indexOf(prefix) === 0) max = Math.max(max, Number(rows[i][1]) || 0);
-  }
+  tab_(m, 'Numbers').rows.forEach(function (r) {
+    if (String(r['FY']) === fy && String(r['Report no.']).indexOf(PREFIX[kind]) === 0) max = Math.max(max, Number(r['Seq']) || 0);
+  });
   return max;
 }
-
-function findNumber_(s, number) {
-  const rows = s.num.getDataRange().getValues();
-  for (let i = 1; i < rows.length; i++) if (String(rows[i][0]) === String(number)) return { index: i, row: rows[i] };
-  throw new Error('That report number was not issued by the ' + KIND_LABEL[kindOf_(number)] + ' register.');
+function kindOfType_(t) { return t === 'inst' ? 'inst' : t === 'post' ? 'post' : 'pre'; }
+function kindOf_(number) {
+  const n = String(number || '');
+  return n.indexOf(PREFIX.inst) === 0 ? 'inst' : n.indexOf(PREFIX.post) === 0 ? 'post' : 'pre';
 }
-
 function childFolder_(parent, name) {
   const it = parent.getFoldersByName(name);
   while (it.hasNext()) { const f = it.next(); if (!f.isTrashed()) return f; }
   return parent.createFolder(name);
 }
-
 function withLock_(fn) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error('The register is busy. Try again in a moment.');
   try { return fn(); } finally { lock.releaseLock(); }
 }
-
 function fyLabel_(d) {
   const ym = Utilities.formatDate(d, TZ, 'yyyy-MM').split('-');
-  const y = Number(ym[0]), m = Number(ym[1]);
-  const start = m >= 4 ? y : y - 1;
+  const y = Number(ym[0]), mo = Number(ym[1]);
+  const start = mo >= 4 ? y : y - 1;
   return pad_(start % 100, 2) + '-' + pad_((start + 1) % 100, 2);
 }
-
+/** 'dd/mm/yyyy' or 'dd/mm/yyyy HH:mm' (as typed in India) to a Date in IST; '' when it is not a date. */
+function date_(v) {
+  if (v instanceof Date) return v;
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/.exec(String(v || '').trim());
+  if (!m) return '';
+  return Utilities.parseDate(m[3] + '-' + pad_(m[2], 2) + '-' + pad_(m[1], 2) + ' ' + pad_(m[4] || 0, 2) + ':' + (m[5] || '00'), TZ, 'yyyy-MM-dd HH:mm');
+}
+function today_() { return date_(Utilities.formatDate(new Date(), TZ, 'dd/MM/yyyy')); }
+function uuid_(hex) {
+  const h = String(hex || '').toLowerCase();
+  if (/^[a-f0-9]{32}$/.test(h)) return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+  return Utilities.getUuid();
+}
+const norm_ = function (s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, ''); };
+const mobile_ = function (s) { const d = String(s || '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : d; };
+function when_(v) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})/.exec(String(v || ''));
+  return m ? Number(m[3] + m[2] + m[1] + m[4] + m[5]) : 0;
+}
 const pad_ = function (n, w) { let s = String(n); while (s.length < w) s = '0' + s; return s; };
 const stamp_ = function (d) { return Utilities.formatDate(d, TZ, 'dd/MM/yyyy HH:mm'); };
 const clean_ = function (v, max) { return String(v || '').replace(/[\\\/:*?"<>|#%\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max); };

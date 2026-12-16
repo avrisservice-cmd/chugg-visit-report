@@ -1,0 +1,249 @@
+'use strict';
+/* Runs cloud/Code.gs against the in-memory stand-ins with made-up data only (every customer starts with TEST).
+   node cloud/test/run.js */
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+const { makeEnv } = require('./gas-mock');
+
+const CODE = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
+const KEY = 'test-key-0123456789abcdef', PW = 'test-password';
+const CLIENT_COLS = ['Client ID', 'Status', 'Client name', 'Site name', 'Address', 'City', 'Contact person', 'Designation', 'Mobile', 'Email',
+  'CHUGG size', 'Created by', 'Created on', 'Approved by', 'Approved on', 'Notes', 'Merged into', 'Installed on', 'Commissioned on', 'Plant serial no.'];
+const SUMMARY = ['Pre-installation report', 'Installation report', 'Post-installation reports', 'Latest post-installation report',
+  'Latest post-installation date', 'Last visit date', 'Next action'];
+
+let passed = 0;
+const test = (name, fn) => { fn(); passed++; console.log('ok -', name); };
+
+/** A fresh world: a master register laid out like the real one (made-up clients), plus one old register. */
+function world() {
+  const env = makeEnv();
+  const ctx = vm.createContext({ ...env, JSON, Math, String, Number, Object, Array, Error, Buffer, isFinite, RegExp });
+  vm.runInContext(CODE, ctx, { filename: 'Code.gs' });
+  const ss = ctx.SpreadsheetApp.create('AVRIS CHUGG Master Register');
+  ss.sheets[0].name = 'Clients';
+  const cl = ss.sheets[0];
+  cl.maxCols = 27;
+  cl.data.push([...CLIENT_COLS, ...SUMMARY]);
+  SUMMARY.forEach((_, i) => { cl.formulas[`1,${CLIENT_COLS.length + i + 1}`] = '={"x"; MAP(...)}'; });
+  const add = (id, name, mobile, status = 'Active') => cl.data.push([id, status, name, '', 'TEST address', 'Chennai', 'TEST Person', 'Manager', mobile, 'test@example.com', 'CHUGG 75', 'Migration', '', '', '', '', '', '', '', '']);
+  add('AVC-0001', 'TEST Alpha School', '9000000001');
+  add('AVC-0002', 'TEST Beta Hotel', '9000000002');
+  add('AVC-0003', 'TEST Gamma Mills', '9000000003');
+  const rep = ss.insertSheet('Reports');
+  rep.data.push(['Submission ID', 'Client ID', 'Report type', 'Report number', 'Visit date', 'Visited by', 'Prepared by', 'Status', 'PDF link', 'Word link', 'Data JSON link', 'Email status', 'WhatsApp status', 'Created at', 'Updated at', 'Drive folder']);
+  rep.data.push(['aaaaaaaa-0000-4000-8000-000000000001', 'AVC-0001', 'P.I', 'Avris/CHUGG/P.I/001/26-27', '', 'TEST Tech', 'TEST Tech', 'Completed', '', '', '', '', '', '', '', '']);
+  const num = ss.insertSheet('Numbers');
+  num.data.push(['Report no.', 'Seq', 'FY', 'Draft id', 'Issued at (IST)', 'Issued by', 'Folder id', 'Folder link']);
+  num.data.push(['Avris/CHUGG/P.I/001/26-27', 1, '26-27', 'aaaaaaaa00004000800000000000000a', '10/12/2026 10:00', 'TEST Tech', '', '']);
+  // An old (protocol 7) post-installation register holding one report the master does not have yet.
+  const old = ctx.SpreadsheetApp.create('Old register');
+  old.sheets[0].name = 'Reports';
+  old.sheets[0].data.push(['Report no.', 'Seq', 'FY', 'Customer', 'Visit date', 'Prepared by', 'Customer mobile', 'Customer notified', 'Record status', 'Generated at (IST)', 'Plant model']);
+  old.sheets[0].data.push(['Avris/CHUGG/P.I/002/26-27', 2, '26-27', 'TEST Beta Hotel', '12/12/2026', 'TEST Tech', '9000000002', 'WhatsApp +919000000002 (2026-12-12)', 'Active', '12/12/2026 11:00', 'CHUGG 75']);
+  old.insertSheet('Numbers').data.push(['Report no.', 'Seq', 'FY', 'Draft id', 'Issued at (IST)', 'Issued by', 'Folder id', 'Folder link'],
+    ['Avris/CHUGG/P.I/002/26-27', 2, '26-27', 'bbbbbbbb00004000800000000000000b', '12/12/2026 10:59', 'TEST Tech', '', '']);
+  Object.assign(env._props, { ACCESS_KEY: KEY, ADMIN_PASSWORD: PW, MASTER_ID: ss.getId(), SHEET_ID_POST: old.getId(), 'counter:PI:26-27': '2' });
+  env._setNow(Date.UTC(2026, 11, 16, 6, 0));   // 16 Dec 2026, 11:30 IST
+  const call = (op, body = {}) => {
+    vm.runInContext('MASTER_ = null', ctx);   // each web request starts fresh, as in Apps Script
+    const out = ctx.doPost({ postData: { contents: JSON.stringify({ key: KEY, op, ...body }) } });
+    return JSON.parse(out.s);
+  };
+  const ok = (op, body) => { const r = call(op, body); assert.strictEqual(r.ok, true, `${op}: ${r.error}`); return r; };
+  return { env, ctx, ss, call, ok, sheet: (n) => ss.getSheetByName(n) };
+}
+
+const draft = (n) => n.toString(16).padStart(32, '0');
+const generate = (w, type, d, row, extra = {}) => {
+  const iss = w.ok('issue', { draft: d, type, by: 'TEST Tech', ...extra });
+  w.ok('begin', { number: iss.number, customer: row.Customer });
+  w.ok('files', { number: iss.number, items: [
+    { sub: '', name: 'r.pdf', mime: 'application/pdf', b64: 'AA==' }, { sub: '', name: 'r.docx', mime: 'x', b64: 'AA==' },
+    { sub: '', name: 'report data.json', mime: 'application/json', b64: 'AA==' }] });
+  const r = w.ok('row', { number: iss.number, row: { 'Prepared by': 'TEST Tech', 'Visit date': '15/12/2026', ...row }, generated: true });
+  return { number: iss.number, client: r.client_id };
+};
+
+test('ping reports protocol 8 and the master sheet', () => {
+  const w = world();
+  const p = w.ok('ping');
+  assert.strictEqual(p.protocol, 8);
+  assert.strictEqual(p.sheet_url, w.ss.getUrl());
+  ['Client View', 'Staff', 'Outbox', 'Errors', 'Feedback', 'S.A details', 'INST details', 'P.I details', 'Hour metre readings'].forEach((n) => {
+    if (n !== 'Client View') assert.ok(w.sheet(n), n + ' tab made');
+  });
+});
+
+test('wrong key and wrong master password are refused', () => {
+  const w = world();
+  const r = w.ctx.doPost({ postData: { contents: JSON.stringify({ key: 'nope', op: 'ping' }) } });
+  assert.match(JSON.parse(r.s).error, /Wrong access key/);
+  assert.match(w.call('admin', { password: 'bad' }).error, /Wrong master password/);
+  w.ok('admin', { password: PW });
+});
+
+test('missing secret gives a clear message', () => {
+  const w = world();
+  delete w.env._props.ACCESS_KEY;
+  assert.match(w.call('ping').error, /script property ACCESS_KEY/);
+});
+
+test('numbers continue the counter, repeat for the same draft, and keep each type separate', () => {
+  const w = world();
+  const a = w.ok('issue', { draft: draft(1), type: 'post', by: 'TEST Tech' });
+  assert.strictEqual(a.number, 'Avris/CHUGG/P.I/003/26-27');
+  assert.strictEqual(w.ok('issue', { draft: draft(1), type: 'post' }).number, a.number);
+  assert.strictEqual(w.ok('issue', { draft: draft(2), type: 'pre' }).number, 'Avris/CHUGG/S.A/001/26-27');
+  assert.strictEqual(w.ok('issue', { draft: draft(3), type: 'inst' }).number, 'Avris/CHUGG/I.R/001/26-27');
+  const row = w.sheet('Reports').objects().find((r) => r['Report number'] === a.number);
+  assert.strictEqual(row.Status, 'Draft');
+  assert.strictEqual(row['Submission ID'], '00000000-0000-0000-0000-000000000001');
+});
+
+test('numbering restarts on 1 April', () => {
+  const w = world();
+  w.env._setNow(Date.UTC(2027, 2, 31, 18, 29));   // 31 Mar 2027 23:59 IST
+  assert.strictEqual(w.ok('issue', { draft: draft(10), type: 'post' }).number, 'Avris/CHUGG/P.I/003/26-27');
+  w.env._setNow(Date.UTC(2027, 2, 31, 18, 31));   // 1 Apr 2027 00:01 IST
+  assert.strictEqual(w.ok('issue', { draft: draft(11), type: 'post' }).number, 'Avris/CHUGG/P.I/001/27-28');
+});
+
+test('a report without a client ID matches on name AND mobile', () => {
+  const w = world();
+  const g = generate(w, 'post', draft(20), { Customer: 'test beta-hotel', 'Customer mobile': '+91 90000 00002', 'Customer notified': 'Email a@example.com (2026-12-15)' });
+  assert.strictEqual(g.client, 'AVC-0002');
+  const r = w.sheet('Reports').objects().find((x) => x['Report number'] === g.number);
+  assert.strictEqual(r.Status, 'Completed');
+  assert.ok(r['PDF link'] && r['Word link'] && r['Data JSON link'], 'links filled');
+  assert.strictEqual(r['Email status'], 'Sent 15/12/2026 to a@example.com');
+  assert.strictEqual(r['WhatsApp status'], 'Not recorded');
+  assert.ok(r['Visit date'] instanceof w.ctx.Date || r['Visit date'] instanceof Date, 'visit date stored as a date');
+  assert.strictEqual(w.sheet('P.I details').objects().find((x) => x['Report no.'] === g.number).Customer, 'test beta-hotel');
+});
+
+test('same name but another mobile makes a new Provisional client; never merges on mobile alone', () => {
+  const w = world();
+  const g = generate(w, 'post', draft(21), { Customer: 'TEST Beta Hotel', 'Customer mobile': '9111111111', 'Approved by (customer)': 'TEST Ravi, Chef' });
+  assert.strictEqual(g.client, 'AVC-0004');
+  const c = w.sheet('Clients').objects().find((x) => x['Client ID'] === 'AVC-0004');
+  assert.strictEqual(c.Status, 'Provisional');
+  assert.strictEqual(c['Contact person'], 'TEST Ravi');
+  assert.strictEqual(c.Designation, 'Chef');
+  assert.match(c.Notes, /no client matched/);
+  const g2 = generate(w, 'post', draft(22), { Customer: 'TEST Somebody Else', 'Customer mobile': '9000000001' });
+  assert.strictEqual(g2.client, 'AVC-0005');
+});
+
+test('client IDs are sequential, never reused after a row is deleted', () => {
+  const w = world();
+  const a = w.ok('client_new', { client: { name: 'TEST New One', mobile: '9222222222' }, by: 'TEST Tech' }).client_id;
+  const b = w.ok('client_new', { client: { name: 'TEST New Two' }, by: 'TEST Tech' }).client_id;
+  assert.deepStrictEqual([a, b], ['AVC-0004', 'AVC-0005']);
+  const cl = w.sheet('Clients');
+  cl.data = cl.data.filter((r) => r[0] !== 'AVC-0005');   // someone deletes the row by hand
+  assert.strictEqual(w.ok('client_new', { client: { name: 'TEST New Three' } }).client_id, 'AVC-0006');
+  assert.strictEqual(cl.objects().find((x) => x['Client ID'] === a).Status, 'Provisional');
+  assert.match(w.call('client_new', { client: { name: '' } }).error, /client name/);
+});
+
+test('a report given a client ID uses it; a merged ID resolves to the survivor', () => {
+  const w = world();
+  assert.match(w.call('client_merge', { password: 'bad', from: 'AVC-0003', into: 'AVC-0001' }).error, /Wrong master password/);
+  w.ok('client_merge', { password: PW, from: 'AVC-0003', into: 'AVC-0001' });
+  w.ok('client_merge', { password: PW, from: 'AVC-0001', into: 'AVC-0002' });   // chain: 0003 must now point to 0002
+  const cl = w.sheet('Clients').objects();
+  assert.strictEqual(cl.find((x) => x['Client ID'] === 'AVC-0003')['Merged into'], 'AVC-0002');
+  assert.strictEqual(cl.find((x) => x['Client ID'] === 'AVC-0001').Status, 'Merged');
+  const g = generate(w, 'pre', draft(30), { Customer: 'Anything', 'Customer mobile': '1' }, { client_id: 'AVC-0003' });
+  assert.strictEqual(g.client, 'AVC-0002');
+  assert.ok(!w.ok('clients').clients.some((c) => c.id === 'AVC-0001'), 'merged clients left out of the picker');
+  assert.match(w.call('issue', { draft: draft(31), type: 'pre', client_id: 'AVC-9999' }).error, /no client AVC-9999/);
+});
+
+test('approve sets Active, approver and date', () => {
+  const w = world();
+  const id = w.ok('client_new', { client: { name: 'TEST To Approve' } }).client_id;
+  w.ok('client_approve', { password: PW, client_id: id });
+  const c = w.sheet('Clients').objects().find((x) => x['Client ID'] === id);
+  assert.strictEqual(c.Status, 'Active');
+  assert.strictEqual(c['Approved by'], 'Bharath V');
+});
+
+test('writes follow the header names after columns are moved by hand', () => {
+  const w = world();
+  w.sheet('Reports').moveColumn(4, 1);   // Report number becomes column A
+  w.sheet('Clients').moveColumn(3, 6);   // Client name moved right
+  const g = generate(w, 'post', draft(40), { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001' });
+  assert.strictEqual(g.client, 'AVC-0001');
+  const r = w.sheet('Reports').objects().find((x) => x['Report number'] === g.number);
+  assert.strictEqual(r['Client ID'], 'AVC-0001');
+  assert.strictEqual(r['Report type'], 'P.I');
+  const id = w.ok('client_new', { client: { name: 'TEST After Move' } }).client_id;
+  assert.strictEqual(w.sheet('Clients').objects().find((x) => x['Client ID'] === id)['Client name'], 'TEST After Move');
+});
+
+test('the Clients formula columns are never written (the mock throws if they are)', () => {
+  const w = world();
+  w.ok('client_new', { client: { name: 'TEST Formula Guard' } });
+  generate(w, 'post', draft(50), { Customer: 'TEST Formula Guard', 'Customer mobile': '9333333333' });
+});
+
+test('regenerating a report updates its row instead of adding one, and Void is kept', () => {
+  const w = world();
+  const g = generate(w, 'post', draft(60), { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001' });
+  w.ok('row', { number: g.number, row: { Customer: 'TEST Alpha School' }, void: true });
+  const rows = w.sheet('Reports').objects().filter((x) => x['Report number'] === g.number);
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].Status, 'Void');
+  assert.strictEqual(rows[0]['Client ID'], 'AVC-0001');
+});
+
+test('hour metre row is written for post-installation reports', () => {
+  const w = world();
+  const iss = w.ok('issue', { draft: draft(70), type: 'post' });
+  w.ok('begin', { number: iss.number, customer: 'TEST Alpha School' });
+  w.ok('row', { number: iss.number, row: { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001' }, hour: { Customer: 'TEST Alpha School', 'Reading (hrs)': '12.5' }, generated: true });
+  const h = w.sheet('Hour metre readings').objects().find((x) => x['Report no.'] === iss.number);
+  assert.strictEqual(h['Reading (hrs)'], 12.5);
+});
+
+test('emails are logged in Outbox with the client ID; CRM always in Cc', () => {
+  const w = world();
+  const g = generate(w, 'post', draft(80), { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001' });
+  w.ok('notify', { to: ['customer@example.com'], subject: 'TEST', number: g.number, by: 'TEST Tech', attachments: [{ name: 'a.pdf', b64: 'AA==' }] });
+  assert.strictEqual(w.env._mail[0].cc, 'service@avristech.com');
+  const o = w.sheet('Outbox').objects().pop();
+  assert.strictEqual(o['Client ID'], 'AVC-0001');
+  assert.strictEqual(o.Status, 'Sent');
+});
+
+test('errors are logged in the Errors tab', () => {
+  const w = world();
+  w.call('begin', { number: 'Avris/CHUGG/P.I/999/26-27' });
+  assert.match(w.sheet('Errors').objects().pop().Message, /not issued/);
+});
+
+test('catchUp copies reports from the old registers once, mapped to their client', () => {
+  const w = world();
+  w.ctx.catchUp(); vm.runInContext('MASTER_ = null', w.ctx); w.ctx.catchUp();
+  const r = w.sheet('Reports').objects().filter((x) => x['Report number'] === 'Avris/CHUGG/P.I/002/26-27');
+  assert.strictEqual(r.length, 1);
+  assert.strictEqual(r[0]['Client ID'], 'AVC-0002');
+  assert.strictEqual(r[0]['WhatsApp status'], 'Sent 12/12/2026 to +919000000002');
+  assert.strictEqual(r[0]['Submission ID'], 'bbbbbbbb-0000-4000-8000-00000000000b');
+  assert.strictEqual(w.sheet('Numbers').objects().filter((x) => x['Report no.'] === 'Avris/CHUGG/P.I/002/26-27').length, 1);
+  // the next number continues after the copied one
+  assert.strictEqual(w.ok('issue', { draft: draft(90), type: 'post' }).number, 'Avris/CHUGG/P.I/003/26-27');
+});
+
+test('admin list carries every report with its client ID', () => {
+  const w = world();
+  const g = generate(w, 'post', draft(95), { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001' });
+  const l = w.ok('admin_list', { password: PW });
+  assert.strictEqual(l.rows.find((x) => x['Report no.'] === g.number)['Client ID'], 'AVC-0001');
+});
+
+console.log(`\n${passed} tests passed`);

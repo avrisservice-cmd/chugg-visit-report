@@ -106,14 +106,53 @@ What changes:
 - A register from an earlier version (the single `AVRIS Visit Report Register`) is left as it is and no longer written to.
   Reports generated before this update stay in it; reports generated after it go to the new spreadsheets.
 
+## 10. One master register built around clients (December 2026, protocol 8)
+
+The three registers are replaced by one spreadsheet, **AVRIS CHUGG Master Register**, in the `CHUGG Visit Reports`
+folder. It is already filled in: 64 clients (60 from the customer list, Flora Canteen, Hyundai Mobis and two TEST
+clients) and all 14 reports issued so far. The old registers are kept as they are (copies are in
+`Register backups 2026-12-16`) and are no longer written to after this update.
+
+Do the steps in this order. Until step 3 is done the app keeps saving to the old registers as before.
+
+1. **Move the secrets out of the code** (once). In the script editor open **Project Settings** (gear icon), scroll to
+   **Script Properties**, choose **Add script property** and add two:
+   - `ACCESS_KEY`: the value between the quotes on the line `const ACCESS_KEY = '...'` of the code that is there now.
+   - `ADMIN_PASSWORD`: the value on the line `const ADMIN_PASSWORD = '...'`.
+   Press **Save script properties**. The new code reads them from here, so they never appear in GitHub again.
+2. Open **Editor**, select everything in Code.gs and paste the new `cloud/Code.gs` over it. Save.
+3. Pick the function `setup` and press **Run**. The log shows the master register link and
+   "Caught up: N report(s) copied". Any report generated between the migration and now is copied in and given a client.
+4. **Deploy, Manage deployments**, the pencil, **Version: New version**, **Deploy**. The URL stays the same.
+5. In the app sign in as Bharath V and press **Test connection**. It should say script version 8, and every register
+   link now opens the master register.
+
+What changes:
+- **Clients**: one row per client site, ID `AVC-0001` onwards. IDs are issued by the script under a lock (two phones
+  can never get the same one) and are never changed or reused. A merged client keeps its ID with Status `Merged` and
+  `Merged into` pointing at the surviving ID; its reports count towards the survivor.
+  The grey-green columns on the right (pre-installation, installation, post-installation reports, last visit, next action)
+  are formulas: do not type in them.
+- **Reports**: one row per report with its client, type (S.A / INST / P.I), number, status (Draft / Completed / Void),
+  links to the PDF, Word file, report data and folder, and how the email and WhatsApp went.
+- **Client View**: pick a client ID in the yellow box to see its details and every report, oldest first.
+- **S.A details, INST details, P.I details, Hour metre readings, Numbers**: every field of every report, as in the old registers.
+- **Staff, Outbox, Errors, Feedback**: Outbox logs every email sent; Errors logs every request the script refused.
+- Until the app has a client picker, a report is matched to a client when the customer name AND mobile both match a
+  client. If not, the script makes a new **Provisional** client for the master login to approve or merge.
+- Every write finds its column by the header text in row 1, so moving a column by hand does not break saving.
+  Header rows, Client IDs and the formula columns are protected; only avrisservice@gmail.com can change them.
+
 ## Keeping it working
 
 - **Never choose Deploy, New deployment again.** A new deployment gets a new URL, and every phone stops saving
   until the app is rebuilt with it. To change the script: Deploy, Manage deployments, the pencil icon,
   Version: New version, Deploy. The URL stays the same.
-- Keep the `ACCESS_KEY` line identical to the key in `src/cloud.js`. If one changes, the other must too.
-- The script runs as avrisservice@gmail.com. Do not delete or move the `AVRIS Visit Reports` folder or the three
-  register spreadsheets; if they are deleted, the script makes new empty ones.
+- Keep the `ACCESS_KEY` script property identical to the key in `src/cloud.js`. If one changes, the other must too.
+- The script runs as avrisservice@gmail.com. Do not delete the `AVRIS Visit Reports` folder or the master register.
+  The script finds the register by the `MASTER_ID` script property.
+- Rename columns only together with the script: it finds every column by its header text.
+- Tests: `node cloud/test/run.js` runs the script against in-memory stand-ins for Sheets and Drive, with made-up data only.
 - The app retries on its own: requests that are safe to repeat are tried up to four times, reports not yet in Drive
   are retried every minute while the app is open, when it comes back on screen and when the internet returns.
   Emails are never repeated automatically, so nobody gets one twice.
