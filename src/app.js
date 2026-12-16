@@ -1045,6 +1045,9 @@
         group('CLIENTS', h('div', { class: 'stack' },
           h('p', { class: 'hint', style: 'margin:0' }, 'Approve, edit or merge the clients employees add in the field, and add new clients yourself.'),
           btn('Open clients', 'primary', () => { location.hash = '#/admin/clients'; }, { small: true }))),
+        group('FEEDBACK', h('div', { class: 'stack' },
+          h('p', { class: 'hint', style: 'margin:0' }, 'Bugs, wrong data and ideas sent from the Feedback button. Mark them In progress or Fixed.'),
+          btn('Open feedback', 'primary', () => { location.hash = '#/admin/feedback'; }, { small: true }))),
         group('STAFF', h('div', { class: 'stack' },
           h('p', { class: 'hint', style: 'margin:0' }, 'Technicians and report writers. Technicians appear as buttons under "Visit carried out by" and "Who installed the plant".'),
           btn('Open staff', 'primary', () => { location.hash = '#/admin/staff'; }, { small: true }))),
@@ -1308,6 +1311,103 @@
     const stop = () => { window.removeEventListener('avris-clients', onRefresh); window.removeEventListener('hashchange', stop); };
     window.addEventListener('hashchange', stop);
     api('POST', '/api/clients/refresh').catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- feedback: a button on every screen
+  function feedbackButton() {
+    if (document.getElementById('fbbtn')) return;
+    document.body.append(h('button', { type: 'button', id: 'fbbtn', class: 'fb-btn', 'aria-label': 'Send feedback: report a problem or an idea', onclick: openFeedback }, 'Feedback'));
+  }
+  async function openFeedback() {
+    if (document.querySelector('.modal-wrap')) return;
+    let type = 'Bug', text = '', photo = null;
+    const types = h('div', { class: 'chips' });
+    const paintTypes = () => types.replaceChildren(...[['Bug', 'Something does not work'], ['Wrong data', 'A number, name or text is wrong'], ['Idea', 'Something to add or improve']].map(([t, sub]) =>
+      h('button', { type: 'button', class: 'chip' + (type === t ? ' on' : ''), 'aria-pressed': String(type === t), title: sub, onclick: () => { type = t; paintTypes(); } }, t)));
+    paintTypes();
+    const ta = fieldEl('WHAT HAPPENED, OR WHAT IS YOUR IDEA? *', { multi: true, cap: 'sentences', ph: 'For example: the hour reading saved as 0 on step 4', get: () => text, set: (v) => { text = v; } });
+    const prev = h('div', { class: 'fb-shot' });
+    const pick = h('input', { type: 'file', accept: 'image/*', class: 'hidden', onchange: async () => {
+      const f = pick.files && pick.files[0]; if (!f) return;
+      try { const small = await shrink(f); photo = { blob: small, name: small.name || 'screenshot.jpg' }; prev.replaceChildren(h('img', { src: URL.createObjectURL(small), alt: 'Attached picture' }), h('button', { type: 'button', class: 'chip tiny', onclick: () => { photo = null; prev.replaceChildren(); } }, 'Remove')); }
+      catch { toast('That picture could not be opened.', 'err'); }
+    } });
+    const st = window.__avrisState ? window.__avrisState() : { R: null };
+    const ob = await window.AvrisLocal.outbox().catch(() => ({ items: [] }));
+    const info = { version: window.AVRIS_APP_VERSION || 'dev', by: ID.name || '', role: LS.get('avris.role') || '', screen: location.hash || '#/',
+      number: st.R ? ((st.R.cloud && st.R.cloud.number) || st.R.report_no || '') : '', device: window.AvrisMonitor ? window.AvrisMonitor.device() : navigator.userAgent,
+      outbox: ob.items.length, log: window.AvrisMonitor ? window.AvrisMonitor.lines(20).join('\n') : '' };
+    const auto = h('details', { class: 'msgpeek' }, h('summary', null, 'Sent with your feedback'),
+      h('div', { class: 'hint', style: 'margin:6px 0 0' }, `App version ${info.version} · ${info.by || 'not signed in'} · ${info.number || 'no report open'} · ${info.device} · waiting to upload: ${info.outbox}`),
+      h('pre', { class: 'fb-log' }, info.log || '(no log lines yet)'));
+    const body = h('div', { class: 'stack' }, h('p', { class: 'hint', style: 'margin:0' }, 'Goes to the AVRIS admins. It is kept on this phone and sent when there is internet.'),
+      group('TYPE', types), ta.el,
+      h('div', { class: 'stack', style: 'gap:6px' }, h('span', { class: 'label' }, 'SCREENSHOT OR PHOTO (OPTIONAL)'), h('div', { class: 'row', style: 'gap:8px' }, btn('Add a picture', '', () => pick.click(), { small: true })), pick, prev),
+      auto);
+    for (;;) {
+      const v = await modal({ title: 'Feedback', wide: true, body, actions: [{ label: 'Cancel', value: false }, { label: 'Send', kind: 'primary', value: true }] });
+      if (!v) return;
+      if (!text.trim()) { toast('Describe the problem or idea first.', 'err'); continue; }
+      try {
+        const fb = { id: uid(), type, text: text.trim(), ...info, at: new Date().toISOString() };
+        if (photo) { const b64 = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.readAsDataURL(photo.blob); }); fb.photo = { b64, mime: 'image/jpeg', name: photo.name }; }
+        const r = await api('POST', '/api/feedback', fb);
+        toast(r.queued ? 'Thank you. It is saved on this phone and sent when there is internet.' : 'Thank you. The admins have it.', 'ok');
+        paintOutbox();
+        return;
+      } catch (e) { toast(e.message, 'err'); }
+    }
+  }
+  setTimeout(feedbackButton, 500);
+
+  // Master login: the Feedback list. Mark items In progress or Fixed, with a reply.
+  async function showAdminFeedback() {
+    if (!isAdmin()) { location.replace('#/'); return; }
+    S.screen = 'adminfeedback';
+    let all = null, filter = 'New';
+    const chips = h('div', { class: 'chips small' });
+    const table = h('div', { class: 'cl-list' });
+    const FILTERS = ['New', 'In progress', 'Fixed', 'All'];
+    const paint = () => {
+      if (!all) { table.replaceChildren(h('p', { class: 'empty spin' }, 'Loading feedback…')); return; }
+      chips.replaceChildren(...FILTERS.map((k) => h('button', { type: 'button', class: 'chip' + (filter === k ? ' on' : ''), onclick: () => { filter = k; paint(); } },
+        `${k} (${k === 'All' ? all.length : all.filter((f) => f.status === k).length})`)));
+      const list = all.filter((f) => filter === 'All' || f.status === filter);
+      table.replaceChildren(...(list.length ? list.map((f) => h('button', { type: 'button', class: 'cl-item', onclick: () => edit(f) },
+        h('span', { class: 'cl-id' }, f.type || 'Bug'), h('span', { class: 'cl-main' }, h('b', null, f.text.length > 90 ? f.text.slice(0, 90) + '…' : f.text),
+          h('small', null, [f.by, f.at, f.number].filter(Boolean).join(' · '))), h('span', { class: 'cl-badge' + (f.status === 'Fixed' ? ' merged' : '') }, f.status.toUpperCase())))
+        : [h('p', { class: 'empty', style: 'margin:0' }, filter === 'New' ? 'No new feedback.' : 'Nothing here.')]));
+    };
+    const load = async () => {
+      try { all = (await adminCall('feedback_list')).feedback; paint(); }
+      catch (e) { table.replaceChildren(h('div', { class: 'notice warn', style: 'margin:0' }, e.message)); }
+    };
+    async function edit(f) {
+      let status = f.status, reply = f.reply;
+      const sc = h('div', { class: 'chips' });
+      const paintS = () => sc.replaceChildren(...['New', 'In progress', 'Fixed'].map((k) => h('button', { type: 'button', class: 'chip' + (status === k ? ' on' : ''), onclick: () => { status = k; paintS(); } }, k)));
+      paintS();
+      const rp = fieldEl('REPLY OR NOTE (OPTIONAL)', { multi: true, cap: 'sentences', get: () => reply, set: (v) => { reply = v; } });
+      const body = h('div', { class: 'stack' },
+        h('p', { style: 'margin:0;white-space:pre-wrap' }, f.text),
+        h('p', { class: 'hint', style: 'margin:0' }, [f.by && `From ${f.by}${f.role ? ' (' + f.role + ')' : ''}`, f.at, f.number && `Report ${f.number}`, f.screen && `Screen ${f.screen}`, f.version && `App ${f.version}`, f.device, f.outbox !== '' && `Waiting to upload: ${f.outbox}`].filter(Boolean).join(' · ')),
+        f.shot ? h('a', { href: f.shot, target: '_blank', rel: 'noopener', class: 'btn small' }, 'Open the screenshot') : null,
+        f.log ? h('details', { class: 'msgpeek' }, h('summary', null, 'Last log lines from the phone'), h('pre', { class: 'fb-log' }, f.log)) : null,
+        group('STATUS', sc), rp.el);
+      const v = await modal({ title: `${f.type || 'Feedback'} · ${f.status}`, wide: true, body, actions: [{ label: 'Close', value: false }, { label: 'Save', kind: 'primary', value: true }] });
+      if (!v) return;
+      try { all = (await adminCall('feedback_set', { id: f.id, status, reply })).feedback; paint(); toast('Saved', 'ok'); }
+      catch (e) { toast(e.message, 'err'); }
+    }
+    screen({
+      header: [h('div', { class: 'row between' }, tag(['Master login', true], ['Feedback', false])),
+        ...title('Feedback', 'Problems and ideas sent by staff from the Feedback button.')],
+      body: h('div', { class: 'stack' }, h('div', { class: 'row', style: 'gap:8px' }, btn('Refresh', '', () => { all = null; paint(); load(); }, { small: true })), chips, table),
+      footer: [btn('Master tools', '', () => { location.hash = '#/admin'; }, { fixed: true, w: 140 }), btn('Home', 'primary', goHome)],
+      size: 'full',
+    });
+    paint();
+    await load();
   }
 
   // Master login: the Staff list. Add people, change their role, mobile or email, or set them inactive.
@@ -3232,25 +3332,57 @@
     finally { if (S.screen === 'lead') renderLead(true); }
   }
   async function afterWhatsApp(alsoEmailing) {
+    const id = R.id, who = R.cust_name || 'the customer', to = waShow();
+    S.waAsking = id;
     await waitBack();
-    const v = await modal({
-      title: 'Did the WhatsApp message go?', icon: 'q',
-      body: h('p', null, `To ${R.cust_name || 'the customer'}, ${waShow()}.`),
-      actions: [{ label: 'No, not yet', value: 'no' }, { label: 'Yes, it went', kind: 'primary', value: 'yes' }],
-    });
-    if (v === 'yes') {
-      try { const { report } = await api('POST', `/api/reports/${R.id}/notice`, { via: 'whatsapp', to: '+' + R.wa_number }); R = report; toast('Saved: sent on WhatsApp', 'ok'); }
-      catch (e) { toast(e.message, 'err'); }
-    } else if (v === 'no') toast('WhatsApp is still required. Tap Send on WhatsApp to try again.', 'err');
-    if (S.screen === 'lead') renderLead(true);
+    await askWhatsApp({ id, who, to });
   }
+  /** "Did the WhatsApp message send?" Yes is recorded; No is a failure (Errors tab, admins alerted). */
+  async function askWhatsApp({ id, who, to, number }) {
+    S.waAsking = id;
+    try {
+      const v = await modal({
+        title: 'Did the WhatsApp message send?', icon: 'q',
+        body: h('div', null, h('p', null, `To ${who}${to ? ', ' + to : ''}${number ? ' (report ' + number + ')' : ''}.`),
+          h('p', { class: 'muted' }, 'WhatsApp does not tell the app. If you do not answer within 10 minutes, it counts as not sent and the admins are told.')),
+        actions: [{ label: 'No', value: 'no' }, { label: 'Yes, it sent', kind: 'primary', value: 'yes' }],
+      });
+      if (!v) return;   // closed without an answer: asked again later, and counted as not sent after 10 minutes
+      const { report } = await api('POST', `/api/reports/${id}/notice`, { via: v === 'yes' ? 'whatsapp' : 'whatsapp_no' });
+      if (R && R.id === id) R = report;
+      if (v === 'yes') toast('Saved: sent on WhatsApp', 'ok');
+      else toast('Recorded as not sent. The admins are told. Tap Send on WhatsApp to try again.', 'err');
+    } catch (e) { toast(e.message, 'err'); }
+    finally { S.waAsking = null; if (S.screen === 'lead' && R && R.id === id) renderLead(true); }
+  }
+  // Any WhatsApp message opened but not confirmed: asked when the app comes back; after 10 minutes, counted as not sent.
+  const WA_LIMIT = 10 * 60000;
+  async function checkWhatsApp() {
+    let list;
+    try { list = (await api('GET', '/api/wa-pending')).pending; } catch { return; }
+    for (const p of list) {
+      const age = Date.now() - new Date(p.at).getTime();
+      if (age >= WA_LIMIT) {
+        try { await api('POST', `/api/reports/${p.id}/notice`, { via: 'whatsapp_timeout' }); toast(`WhatsApp to ${p.cust_name || p.customer || 'the customer'} was not confirmed in 10 minutes. The admins are told.`, 'err'); } catch { /* next check */ }
+        if (S.screen === 'lead' && R && R.id === p.id) { try { R = await loadReport(p.id); renderLead(true); } catch { /* keep */ } }
+      } else if (!S.waAsking && !document.hidden && age > 5000 && !document.querySelector('.modal-wrap')) {
+        askWhatsApp({ id: p.id, who: p.cust_name || p.customer || 'the customer', to: p.to, number: p.number });
+        return;
+      }
+    }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(checkWhatsApp, 1500); });
+  setInterval(checkWhatsApp, 30000);
+  setTimeout(checkWhatsApp, 4000);
   // Send both: the WhatsApp link opens from the tap itself (never blocked), the email goes at the same time.
   const sendBoth = () => { const mail = emailNow(); afterWhatsApp(true); return mail; };
   function sentLines() {
     const fmt = (n) => { const d = new Date(n.at); return `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}`; };
     const wa = R.notice_wa, em = R.notice_email;
     return h('div', { class: 'stack', style: 'gap:6px' },
-      h('div', { class: 'notice ' + (wa ? 'ok' : ''), style: 'margin:0' }, wa ? `WhatsApp sent to ${wa.to || waShow()}, ${fmt(wa)}.` : 'WhatsApp: not sent yet.'),
+      h('div', { class: 'notice ' + (wa ? 'ok' : R.wa_fail ? 'warn' : ''), style: 'margin:0' }, wa ? `WhatsApp sent to ${wa.to || waShow()}, ${fmt(wa)}.`
+        : R.wa_fail ? `WhatsApp not sent (${R.wa_fail.reason}, ${fmt(R.wa_fail)}). The admins were told. Send it again.`
+          : R.wa_pending ? 'WhatsApp opened. Waiting for you to confirm it sent.' : 'WhatsApp: not sent yet.'),
       h('div', { class: 'notice ' + (em ? 'ok' : ''), style: 'margin:0' }, em ? `Email sent to ${em.to}${em.cc ? ' (cc ' + em.cc + ')' : ''}, ${fmt(em)}.` : 'Email: not sent yet.'));
   }
   // Both channels are required: every report goes to the customer on WhatsApp and by email (CRM in Cc).
@@ -3262,7 +3394,11 @@
       'Send it to the customer once it has its report number. That happens by itself when the phone is online.'));
     const canMail = !!S.meta.email_enabled, canWa = !!R.wa_number;
     const msg = h('details', { class: 'msgpeek' }, h('summary', null, 'See the message'), h('div', { class: 'wa-msg' }, R.wa_text || ''));
-    const waA = (label, kind, fn) => h('a', { class: 'btn ' + kind, href: waLink(), target: '_blank', rel: 'noopener', onclick: () => { fn(); } }, label);
+    const waA = (label, kind, fn) => h('a', { class: 'btn ' + kind, href: waLink(), target: '_blank', rel: 'noopener', onclick: () => {
+      S.waAsking = R.id;   // this screen asks when the person comes back
+      api('POST', `/api/reports/${R.id}/notice`, { via: 'whatsapp_opened', to: '+' + R.wa_number }).catch(() => {});
+      fn();
+    } }, label);
     const left = sendLeft();
     const problems = [!canWa ? 'There is no WhatsApp number in the customer sign-off. Reopen the report (master login) to add it.' : '',
       !canMail ? 'Email needs the Google register connection, which this copy of the tool cannot reach.' : ''].filter(Boolean);
@@ -3459,6 +3595,7 @@
       setTimeout(() => window.AvrisLocal.syncPending(), 2500);
     }
     if (nav !== S.nav) return;
+    if (window.AvrisMonitor) window.AvrisMonitor.tag({ user: ID.name, role, report_type: R ? R.report_type : '', report_number: R ? (R.cloud && R.cloud.number) || R.report_no : '' });
     let m;
     if ((m = /^\/r\/([a-f0-9]+)\/(\d+)$/.exec(hash))) return openStep(m[1], parseInt(m[2], 10) - 1);
     if ((m = /^\/r\/([a-f0-9]+)\/preview$/.exec(hash))) return openPreview(m[1]);
@@ -3469,6 +3606,7 @@
     if ((m = /^\/client\/r\/([a-f0-9]+)$/.exec(hash))) return showClientPick({ rid: m[1] });
     if ((m = /^\/admin\/clients(?:\/((?:AVC)-\d+))?$/.exec(hash))) return showAdminClients(m[1] || '');
     if (hash === '/admin/staff') return showAdminStaff();
+    if (hash === '/admin/feedback') return showAdminFeedback();
     return showHome();
   }
 

@@ -6,6 +6,8 @@
 import base64
 import gzip
 import pathlib
+import subprocess
+from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parent
 SRC, VENDOR, DIST = ROOT / "src", ROOT / "vendor" / "pyodide", ROOT / "dist"
@@ -39,6 +41,15 @@ def runtime_script():
             "globalThis.__avrisLoadPyodide = (function(){\n" + ldr + "\nreturn dt;})();\n")
 
 
+def app_version():
+    """Build date (UTC) and the git commit, e.g. 2026.12.16-1a2b3c4. Shown in feedback, error rows and Sentry."""
+    try:
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:
+        sha = ""
+    return datetime.now(timezone.utc).strftime("%Y.%m.%d") + "-" + (sha or "local")
+
+
 def main():
     parts = {
         "d-wasm": pack(VENDOR / "pyodide.asm.wasm"), "d-lock": pack(VENDOR / "pyodide-lock.json"),
@@ -50,7 +61,10 @@ def main():
     for key, val in (("/*STYLE*/", (SRC / "app.css").read_text(encoding="utf-8")),
                      ("<!--PAYLOADS-->", payloads),
                      ("/*RUNTIME*/", runtime_script()),
+                     ("/*VERSION*/", f"window.AVRIS_APP_VERSION = '{app_version()}';"),
+                     ("/*SENTRY*/", (VENDOR.parent / "sentry" / "sentry.min.js").read_text(encoding="utf-8")),
                      ("/*CLOUD*/", (SRC / "cloud.js").read_text(encoding="utf-8")),
+                     ("/*MONITOR*/", (SRC / "monitor.js").read_text(encoding="utf-8")),
                      ("/*LOCAL*/", (SRC / "local.js").read_text(encoding="utf-8")),
                      ("/*APP*/", (SRC / "app.js").read_text(encoding="utf-8"))):
         assert html.count(key) == 1, key

@@ -110,6 +110,7 @@ function fmt(d, pattern) {
 function makeEnv() {
   idn = 0; Drive.folders = {}; Drive.sheets = {};
   const props = {};
+  const cache = {};
   const mail = [];
   let now = null;
   const RealDate = Date;
@@ -144,8 +145,13 @@ function makeEnv() {
       base64Decode: (s) => Buffer.from(s, 'base64'),
       newBlob: (bytes, mime, name) => ({ getName: () => name, bytes, mime }),
       sleep: () => {},
+      base64EncodeWebSafe: (b) => Buffer.from(b).toString('base64url'),
+      computeDigest: (alg, s) => [...require('crypto').createHash('md5').update(String(s)).digest()],
+      DigestAlgorithm: { MD5: 'MD5' },
       getUuid: () => '00000000-0000-4000-8000-' + String(++idn).padStart(12, '0'),
     },
+    CacheService: { getScriptCache: () => ({ get: (k) => { const v = cache[k]; return v && v.until > (now === null ? RealDate.now() : now) ? v.v : null; },
+      put: (k, v, secs) => { cache[k] = { v, until: (now === null ? RealDate.now() : now) + (secs || 600) * 1000 }; } }) },
     ContentService: { createTextOutput: (s) => ({ s, setMimeType() { return this; } }), MimeType: { JSON: 'json' } },
     _props: props, _mail: mail, _quota: 100, _storage: [10, 100], _triggers: [], _log: [], _setNow: (t) => { now = t; }, _Spreadsheet: Spreadsheet, _Drive: Drive, _Folder: Folder,
   };

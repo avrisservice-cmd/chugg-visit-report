@@ -105,7 +105,7 @@ try:
         st = state()
         rows = [c for c in st["sheets"]["Clients"] if c["Client name"] == "TEST Delta Foods"]
         ok(len(rows) == 1 and rows[0]["Status"] == "Provisional" and rows[0]["Created by"] == "TEST Tech", "queued client sent once, as Provisional")
-        ok(any(m["to"] == "admin@example.com" and rows[0]["Client ID"] in m["subject"] for m in st["mail"]), "Bharath emailed to approve it")
+        ok(any(m["to"] == "avrisservice@gmail.com" and rows[0]["Client ID"] in m["subject"] for m in st["mail"]), "admins emailed to approve it (ADMIN_ALERT_EMAILS; the owner while it is empty)")
         rec = pg.evaluate(f"window.AvrisLocal.request('GET','/api/reports/{delta}').then(r=>r.json())")
         ok(rec["report"]["client"]["id"] == rows[0]["Client ID"], "the report now carries the real client ID")
         new_id = rows[0]["Client ID"]

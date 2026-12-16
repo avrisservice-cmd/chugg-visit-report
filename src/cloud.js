@@ -6,6 +6,8 @@ window.AVRIS_CLOUD_DEFAULT = {
   url: 'https://script.google.com/macros/s/AKfycbx2c3CgnNnzXsS6P63xdlOKZeB7VPkM0wLy0nK3upiG6LtAwQthSC2EIg4xTH8-DL9U/exec',
   key: 'uY4o6hRcf25Z8S_Wg6mwRcNlW7wEoiaT',
 };
+/* Sentry crash reports (sentry.io, free Developer plan). Paste the project's DSN here; empty turns Sentry off. */
+window.AVRIS_SENTRY_DSN = window.AVRIS_SENTRY_DSN || '';   // (a test can set it before this file loads)
 /* Google Drive and Sheets connection. Talks to the Apps Script web app in cloud/Code.gs:
    it issues report numbers, files each generated report in Drive and keeps the register in Google Sheets.
    Admin (master login) requests carry the admin password, which the script checks. */
@@ -51,7 +53,7 @@ window.AVRIS_CLOUD_DEFAULT = {
     let res;
     try {
       res = await fetch(c.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ key: c.key, op, ...payload }), signal: ctl.signal, redirect: 'follow' });
+        body: JSON.stringify({ key: c.key, op, app_version: window.AVRIS_APP_VERSION || 'dev', device: window.AvrisMonitor ? window.AvrisMonitor.device() : '', ...payload }), signal: ctl.signal, redirect: 'follow' });
     } catch (e) {
       const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
       throw fail('NETWORK', offline ? 'No internet connection.'

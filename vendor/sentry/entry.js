@@ -1,0 +1,2 @@
+import { init, captureException, captureMessage, setUser, setTag, setContext, breadcrumbsIntegration, globalHandlersIntegration, dedupeIntegration, linkedErrorsIntegration, functionToStringIntegration, inboundFiltersIntegration, httpContextIntegration } from '@sentry/browser';
+window.Sentry = { init, captureException, captureMessage, setUser, setTag, setContext, breadcrumbsIntegration, globalHandlersIntegration, dedupeIntegration, linkedErrorsIntegration, functionToStringIntegration, inboundFiltersIntegration, httpContextIntegration, SDK_VERSION: '8.55.2' };

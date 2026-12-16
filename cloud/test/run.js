@@ -67,10 +67,10 @@ const generate = (w, type, d, row, extra = {}) => {
   return { number: iss.number, client: r.client_id };
 };
 
-test('ping reports protocol 11 and the master sheet', () => {
+test('ping reports protocol 12 and the master sheet', () => {
   const w = world();
   const p = w.ok('ping');
-  assert.strictEqual(p.protocol, 11);
+  assert.strictEqual(p.protocol, 12);
   assert.strictEqual(p.sheet_url, w.ss.getUrl());
   ['Client View', 'Staff', 'Outbox', 'Errors', 'Feedback', 'S.A details', 'INST details', 'P.I details', 'Hour metre readings'].forEach((n) => {
     if (n !== 'Client View') assert.ok(w.sheet(n), n + ' tab made');
@@ -256,7 +256,7 @@ test('a provisional client is made once per ref, and Bharath is emailed with the
   assert.strictEqual(a.status, 'Provisional');
   assert.strictEqual(w.sheet('Clients').objects().filter((c) => c['Client name'] === 'TEST Offline Kitchen').length, 1);
   assert.strictEqual(w.env._mail.length, 1, 'one email, not two');
-  assert.strictEqual(w.env._mail[0].to, 'admin@example.com');
+  assert.strictEqual(w.env._mail[0].to, 'avrisservice@gmail.com', 'ADMIN_ALERT_EMAILS is empty in GitHub: the script owner gets it');
   assert.match(w.env._mail[0].htmlBody, /#\/admin\/clients\/AVC-0004/);
   assert.match(w.env._mail[0].body, /range=A5/);
   const c = w.sheet('Clients').objects().find((x) => x['Client ID'] === a.client_id);
@@ -345,14 +345,14 @@ test('the daily health check passes quietly, and emails the admins when somethin
   w.env._props.ADMIN_EMAIL = 'admin@example.com';
   assert.match(w.ctx.installHealthCheck(), /set/);
   w.ctx.installHealthCheck();
-  assert.strictEqual(w.env._triggers.length, 1, 'one trigger, never two');
+  assert.strictEqual(w.env._triggers.length, 2, 'two triggers (7 am check, 7 pm summary), never more');
   assert.match(w.ctx.dailyHealthCheck(), /^ok/);
   assert.strictEqual(w.env._mail.length, 0);
   w.env._quota = 3; w.env._storage = [97, 100];
   const r = w.ctx.dailyHealthCheck();
   assert.match(r, /Drive is 97% full/); assert.match(r, /only 3 emails/);
   assert.strictEqual(w.env._mail.length, 1);
-  assert.strictEqual(w.env._mail[0].to, 'admin@example.com,avrisservice@gmail.com');
+  assert.strictEqual(w.env._mail[0].to, 'avrisservice@gmail.com');
   assert.match(w.sheet('Errors').objects().pop().Message, /97% full/);
   delete w.env._props.MASTER_ID; vm.runInContext('MASTER_ = null', w.ctx);
   w.env._props.MASTER_ID = 'missing';
@@ -379,6 +379,97 @@ test('staff: everyone gets the list; only the master adds and changes people', (
   assert.match(w.call('staff_save', { password: PW, person: { name: 'TEST X', role: 'Boss' } }).error, /Role must be/);
   const l = w.ok('staff_save', { password: PW, original: 'TEST Tech A', person: { name: 'TEST Tech A', role: 'Technician', active: false } }).staff;
   assert.deepStrictEqual(l.map((x) => [x.name, x.role, x.active, x.mobile]), [['TEST Tech A', 'Technician', false, ''], ['TEST Tech B', 'Both', true, '9000011111']]);
+});
+
+test('a Drive failure is logged and alerted once per 10 minutes; a refused request is logged, not alerted', () => {
+  const w = world();
+  const iss = w.ok('issue', { draft: draft(500), type: 'post', by: 'TEST Tech' });
+  w.ok('begin', { number: iss.number, customer: 'TEST Alpha School' });
+  const real = w.env._Folder.prototype.createFile;
+  w.env._Folder.prototype.createFile = () => { throw new Error('Drive storage quota exceeded 123'); };
+  const body = { number: iss.number, by: 'TEST Tech', client_id: 'AVC-0001', app_version: '2026.12.16-test', submission: draft(500), items: [{ sub: 'Photos', name: 'Photo 01.jpg', b64: 'AA==' }] };
+  assert.match(w.call('files', body).error, /quota exceeded/);
+  let errs = w.sheet('Errors').objects();
+  let e = errs[errs.length - 1];
+  assert.strictEqual(e.Operation, 'save a photo to Drive (Photo 01.jpg)');
+  assert.strictEqual(e['Report number'], iss.number); assert.strictEqual(e.User, 'TEST Tech'); assert.strictEqual(e['App version'], '2026.12.16-test');
+  assert.strictEqual(e['Client ID'], 'AVC-0001'); assert.strictEqual(e.Alert, 'emailed');
+  assert.strictEqual(errs.filter((x) => /quota exceeded/.test(x.Message)).length, 1, 'logged once, not twice (guard and request)');
+  assert.strictEqual(w.env._mail.length, 1);
+  assert.match(w.env._mail[0].subject, /AVRIS app failure: save a photo/);
+  w.call('files', { ...body, items: [{ sub: 'Photos', name: 'Photo 01.jpg', b64: 'AA==' }] });
+  e = w.sheet('Errors').objects().pop();
+  assert.match(e.Alert, /^batched/); assert.strictEqual(w.env._mail.length, 1, 'same error within 10 minutes: no second email');
+  w.env._setNow(Date.UTC(2026, 11, 16, 6, 11));
+  w.call('files', body);
+  assert.strictEqual(w.env._mail.length, 2, 'after 10 minutes it is emailed again');
+  w.env._Folder.prototype.createFile = real;
+  w.call('client_new', { client: { name: '' }, by: 'TEST Tech' });
+  e = w.sheet('Errors').objects().pop();
+  assert.match(e.Alert, /^not alerted/); assert.strictEqual(w.env._mail.length, 2);
+});
+
+test('a sheet write failure is caught, logged and alerted (and a failing Errors tab does not loop)', () => {
+  const w = world();
+  w.ok('ping');
+  const rep = w.sheet('Reports');
+  const realGet = rep.getRange.bind(rep);
+  rep.getRange = (r, c, nr, nc) => { const g = realGet(r, c, nr, nc); if (r > 1) g.setValues = () => { throw new Error('Service Spreadsheets timed out'); }; return g; };
+  assert.match(w.call('issue', { draft: draft(510), type: 'post', by: 'TEST Tech' }).error, /timed out/);
+  const e = w.sheet('Errors').objects().pop();
+  assert.strictEqual(e.Operation, 'write to the Reports tab'); assert.strictEqual(e.Alert, 'emailed');
+  const errs = w.sheet('Errors'); const realE = errs.getRange.bind(errs);
+  errs.getRange = (r, c, nr, nc) => { const g = realE(r, c, nr, nc); if (r > 1) g.setValues = () => { throw new Error('Errors tab broken'); }; return g; };
+  assert.match(w.call('issue', { draft: draft(511), type: 'post', by: 'TEST Tech' }).error, /timed out/);
+});
+
+test('app failures arrive with the log op, once per log ID, and are alerted', () => {
+  const w = world();
+  const entry = { id: 'log-1', action: 'WhatsApp not sent', message: 'TEST Tech said the WhatsApp message did not send', number: 'Avris/CHUGG/P.I/001/26-27', client: 'AVC-0001', by: 'TEST Tech' };
+  w.ok('log', { entry, app_version: 'v-test' });
+  w.ok('log', { entry, app_version: 'v-test' });
+  const rows = w.sheet('Errors').objects().filter((x) => x.Operation === 'WhatsApp not sent');
+  assert.strictEqual(rows.length, 1); assert.strictEqual(rows[0].Source, 'app'); assert.strictEqual(rows[0]['App version'], 'v-test');
+  assert.strictEqual(w.env._mail.length, 1);
+});
+
+test('the 7 pm summary lists the day\'s failures, and says nothing on a clean day', () => {
+  const w = world();
+  assert.match(w.ctx.dailyErrorSummary(), /No failures/);
+  assert.strictEqual(w.env._mail.length, 0);
+  ['a', 'b', 'c'].forEach((x, i) => w.ok('log', { entry: { id: 'l' + x, action: 'upload', message: 'Drive timed out ' + (100 + i), by: 'TEST Tech', number: 'Avris/CHUGG/P.I/00' + i + '/26-27' } }));
+  w.ok('log', { entry: { id: 'ld', action: 'WhatsApp not sent', message: 'not confirmed in 10 minutes', by: 'TEST Tech B' } });
+  w.call('client_new', { client: { name: '' } });   // refused: not in the summary
+  const before = w.env._mail.length;
+  assert.match(w.ctx.dailyErrorSummary(), /4 failure/);
+  const m = w.env._mail[before];
+  assert.match(m.subject, /4 failure\(s\) today, 16\/12\/2026/);
+  assert.match(m.body, /upload: Drive timed out …\n  3 time\(s\)/);
+  assert.match(m.body, /WhatsApp not sent/);
+});
+
+test('feedback is saved once with its screenshot, emailed, and only the master changes its status', () => {
+  const w = world();
+  const fb = { id: 'fb-1', type: 'Wrong data', text: 'TEST The hour reading is wrong', by: 'TEST Tech', role: 'employee', screen: '#/r/x/4', number: 'Avris/CHUGG/P.I/001/26-27',
+    version: 'v-test', device: 'TEST phone', outbox: 2, log: 'line 1\nline 2', photo: { b64: Buffer.from('jpegdata').toString('base64'), mime: 'image/jpeg', name: 'shot.jpg' } };
+  w.ok('feedback', { feedback: fb }); assert.strictEqual(w.ok('feedback', { feedback: fb }).repeat, true);
+  const rows = w.sheet('Feedback').objects();
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].Status, 'New'); assert.strictEqual(rows[0].Type, 'Wrong data'); assert.strictEqual(rows[0].Outbox, '2');
+  assert.match(rows[0].Screenshot, /drive\.google\.com\/file/);
+  assert.strictEqual(w.env._mail.length, 1); assert.match(w.env._mail[0].subject, /feedback \(Wrong data\) from TEST Tech/);
+  assert.match(w.call('feedback', { feedback: { id: 'fb-2', text: '' } }).error, /Describe/);
+  assert.match(w.call('feedback_set', { id: 'fb-1', status: 'Fixed' }).error, /master password/);
+  const l = w.ok('feedback_set', { password: PW, id: 'fb-1', status: 'Fixed', reply: 'Corrected' }).feedback;
+  assert.strictEqual(l[0].status, 'Fixed'); assert.strictEqual(l[0].reply, 'Corrected');
+  assert.match(w.call('feedback_set', { password: PW, id: 'fb-1', status: 'Done' }).error, /Status must be/);
+  assert.strictEqual(w.ok('feedback_list', { password: PW }).feedback.length, 1);
+});
+
+test('WhatsApp status from the app goes to the Reports tab', () => {
+  const w = world();
+  const g = generate(w, 'post', draft(520), { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001', 'WhatsApp status': 'Not sent (TEST Tech said No) 16/12/2026 11:30 to +919000000001' });
+  assert.match(w.sheet('Reports').objects().find((x) => x['Report number'] === g.number)['WhatsApp status'], /^Not sent/);
 });
 
 console.log(`\n${passed} tests passed`);

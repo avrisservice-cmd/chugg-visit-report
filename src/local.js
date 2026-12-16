@@ -168,7 +168,7 @@
     return {
       id: rec.id, status: rec.status, lead_status: rec.lead_status, version: rec.version, updated: rec.updated,
       updated_by: rec.updated_by, author: rec.author, customer: d.customer, report_no: d.report_no, visit_date: d.visit_date,
-      report_type: typeOf(rec), notice: rec.notice || null, client: rec.client || null,
+      report_type: typeOf(rec), notice: rec.notice || null, client: rec.client || null, wa_pending: rec.wa_pending || null, wa_fail: rec.wa_fail || null,
       notice_wa: rec.notice_wa || (rec.notice && rec.notice.via === 'whatsapp' ? rec.notice : null),
       notice_email: rec.notice_email || (rec.notice && rec.notice.via === 'email' ? rec.notice : null),
       waste_kg: d.waste_kg, size: (rec.derived || {}).size || '', missing_count: (rec.derived || {}).missing_count || 0,
@@ -251,6 +251,15 @@
   // Run a step inside the write queue (used by the upload, which must not hold the queue while it waits on the network).
   function enqueue(fn) { const mine = tail.then(fn, fn); tail = mine.then(() => undefined, () => undefined); return mine; }
 
+  const stampOf = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  /** WhatsApp status for the Reports tab. */
+  function waStatus(rec) {
+    if (rec.notice_wa) return `Sent (confirmed by ${rec.notice_wa.by || 'the user'}) ${stampOf(rec.notice_wa.at)} to ${rec.notice_wa.to || ''}`.trim();
+    if (rec.wa_fail) return rec.wa_fail.reason === 'said No' ? `Not sent (${rec.wa_fail.by || 'the user'} said No) ${stampOf(rec.wa_fail.at)}` : `Not confirmed within 10 minutes (opened ${stampOf(rec.wa_fail.opened)})`;
+    if (rec.wa_pending) return `Opened in WhatsApp ${stampOf(rec.wa_pending.at)}, waiting for confirmation`;
+    return 'Not sent yet';
+  }
+
   async function buildBundle(id, withFiles) {
     const rec = await getRec(id);
     const dj = dataOf(rec), pj = photosOf(rec);
@@ -259,6 +268,7 @@
       sm.notice_email ? `Email ${sm.notice_email.to || ''} (${sm.notice_email.at.slice(0, 10)})` : ''].filter(Boolean).join('; ');
     const item = JSON.stringify({ data: rec.data, photos: rec.photos, status: rec.status, lead_status: rec.lead_status, notice: told });
     const row = await pyJson('cloud_row', [item]);
+    row['WhatsApp status'] = waStatus(rec);
     const hour = await pyJson('hour_row', [item]);
     const out = { row, hour, client_id: rec.client && !isTemp(rec.client.id) ? rec.client.id : '', customer: rec.data.customer || '', number: rec.cloud.number, deleted: !!rec.deleted_at, status: rec.status, seq: rec.cloud.seq || 0, files: [] };
     if (!withFiles) return out;
@@ -361,7 +371,18 @@
         });
       } catch (e) {
         const msg = e.message;
-        await enqueue(async () => { const r2 = await getRec(id); if (r2 && r2.cloud) { r2.cloud.error = msg; r2.cloud.tries = (r2.cloud.tries || 0) + 1; r2.cloud.last_try = nowIso(); await putRec(r2); } });
+        await enqueue(async () => {
+          const r2 = await getRec(id);
+          if (!(r2 && r2.cloud)) return;
+          const same = r2.cloud.error === msg;
+          r2.cloud.error = msg; r2.cloud.tries = (r2.cloud.tries || 0) + 1; r2.cloud.last_try = nowIso();
+          // Offline is expected at a site and is not a failure. Online, the third failed try (or a new error after that) is reported.
+          if (navigator.onLine !== false && window.AvrisMonitor && (r2.cloud.tries === 3 || (r2.cloud.tries > 3 && !same))) {
+            window.AvrisMonitor.report('upload to the register', msg, { number: r2.cloud.number || r2.data.report_no, client: r2.client ? r2.client.id : '', by: r2.sent_by || '',
+              details: `step: ${r2.cloud.pending}; try ${r2.cloud.tries}; ${r2.cloud.progress || ''}` });
+          }
+          await putRec(r2);
+        });
         fire('avris-progress', id);
         throw e;
       }
@@ -370,6 +391,26 @@
     const done = () => inflight.delete(id);
     p.then(done, done);
     return p;
+  }
+
+  // ---------------------------------------------------------------- feedback (queued like everything else)
+  const FB_QUEUE = 'feedback.queue';
+  const feedbackQueue = async () => (await getKv(FB_QUEUE)) || [];
+  async function sendFeedback(fb) {
+    await enqueue(async () => { const q = await feedbackQueue(); q.push(fb); await putKv(FB_QUEUE, q); });
+    fire('avris-progress');
+    try { await flushFeedback(); } catch { /* stays queued */ }
+    return { queued: (await feedbackQueue()).some((x) => x.id === fb.id) };
+  }
+  async function flushFeedback() {
+    const cl = window.AvrisCloud;
+    if (!cl.enabled() || navigator.onLine === false) return;
+    for (const fb of await feedbackQueue()) {
+      try { await cl.call('feedback', { feedback: fb, by: fb.by }, 120000); }
+      catch (e) { if (cl.isNetwork(e) || e.code === 'HTTP' || e.code === 'BADREPLY') throw e; }   // a refusal is dropped, not retried forever
+      await enqueue(async () => { await putKv(FB_QUEUE, (await feedbackQueue()).filter((x) => x.id !== fb.id)); });
+    }
+    fire('avris-progress');
   }
 
   /** Everything still waiting to upload: reports (number, data, files) and clients added offline. */
@@ -382,6 +423,7 @@
         error: r.cloud.error || '', progress: r.cloud.progress || '', tries: r.cloud.tries || 0 });
     }
     for (const q of await clientQueue()) items.push({ kind: 'client', customer: q.fields.name, number: q.temp, step: 'client', error: '' });
+    for (const f of await feedbackQueue()) items.push({ kind: 'feedback', customer: 'Feedback: ' + f.type, number: '', step: 'feedback', error: '' });
     return { items, syncing, online: navigator.onLine !== false };
   }
 
@@ -508,6 +550,7 @@
     syncing = true;
     try {
       try { await flushClientQueue(false); } catch { /* offline or refused: retried on the next run */ }
+      try { await flushFeedback(); } catch { /* offline: retried on the next run */ }
       do {
         again = false;
         for (const r of await allRecs()) {
@@ -518,7 +561,7 @@
       } while (again);
     } finally { syncing = false; }
   }
-  const hasPending = async () => (await clientQueue()).length > 0 || (await allRecs()).some((r) => r.cloud && r.cloud.pending && !((r.cloud.pending === 'full' || r.cloud.pending === 'issue') && r.status !== 'sent'));
+  const hasPending = async () => (await clientQueue()).length > 0 || (await feedbackQueue()).length > 0 || (await allRecs()).some((r) => r.cloud && r.cloud.pending && !((r.cloud.pending === 'full' || r.cloud.pending === 'issue') && r.status !== 'sent'));
 
   // ---------------------------------------------------------------- clients
   // The client list (with every report's summary) is cached on the device, so search, prefill and Previous visits
@@ -528,6 +571,9 @@
   const CL_CACHE = 'clients.cache', CL_QUEUE = 'clients.queue';
   const PLANT_SIZES = [75, 150, 225, 300, 375, 450, 525].map((n) => `CHUGG ${n}`);
   const isTemp = (id) => /^NEW-/.test(String(id || ''));
+  // Client names and contacts, so crash reports can blank them out (see monitor.js).
+  const clientNames = (c) => { window.__avrisClientNames = (c.clients || []).flatMap((x) => [x.name, [x.name, x.site].filter(Boolean).join(', '), x.contact, x.address]).filter((v) => v && v.length >= 3); };
+  setTimeout(() => { clientsCache().then(clientNames).catch(() => {}); }, 1500);
   const clientsCache = async () => (await getKv(CL_CACHE)) || { clients: [], reports: [], at: '' };
   const clientQueue = async () => (await getKv(CL_QUEUE)) || [];
   const fire = (name, detail) => setTimeout(() => { try { window.dispatchEvent(new CustomEvent(name, { detail })); } catch { /* old browser */ } }, 0);
@@ -542,6 +588,7 @@
         const r = await cl.call('clients', {}, 45000);
         const data = { clients: r.clients || [], reports: r.reports || [], staff: r.staff || [], at: r.at || nowIso() };
         await putKv(CL_CACHE, data);
+        clientNames(data);
         fire('avris-clients');
         return data;
       } finally { clRefresh = null; }
@@ -746,6 +793,11 @@
 
     if (p === '/api/clients' && method === 'GET') return J(await searchClients(q.get('q') || ''));
     if (p === '/api/staff' && method === 'GET') return J({ staff: (await clientsCache()).staff || [] });
+    if (p === '/api/wa-pending' && method === 'GET') {
+      const out = (await allRecs()).filter((r) => r.wa_pending && !r.deleted_at).map((r) => ({ id: r.id, customer: r.data.customer, cust_name: r.data.cust_name,
+        number: (r.cloud && r.cloud.number) || r.data.report_no, to: r.wa_pending.to, at: r.wa_pending.at }));
+      return J({ pending: out });
+    }
     if ((m = /^\/api\/clients\/((?:AVC|NEW)-[A-Z0-9]+)$/.exec(p)) && method === 'GET') {
       const { list } = await knownClients();
       const c = resolveClient(list, m[1]);
@@ -836,11 +888,29 @@
         return J({ found: h ? { reading: h.data.hour_reading, date: h.data.visit_date, report_no: h.data.report_no } : null });
       }
       if (act === 'notice' && method === 'POST') {
+        // WhatsApp goes through a wa.me link, so the app cannot see whether it was sent. The person is asked when they
+        // come back; No, or no answer within 10 minutes, is a failure: logged in Errors and the admins are alerted.
         const via = String((body || {}).via || '');
-        if (via !== 'whatsapp') return E('Unknown notice.');
+        if (!['whatsapp', 'whatsapp_opened', 'whatsapp_no', 'whatsapp_timeout'].includes(via)) return E('Unknown notice.');
         if (rec.status !== 'sent') return E('Generate the report first.', 409);
-        rec.notice_wa = { via, to: String((body || {}).to || '').slice(0, 40), at: nowIso(), by: who };
-        logEvent(rec, who, 'customer notified on WhatsApp', rec.notice_wa.to);
+        const to = String((body || {}).to || (rec.wa_pending && rec.wa_pending.to) || '').slice(0, 40);
+        if (via === 'whatsapp_opened') {
+          rec.wa_pending = { to, at: nowIso(), by: who };
+          logEvent(rec, who, 'WhatsApp opened', to);
+        } else if (via === 'whatsapp') {
+          rec.notice_wa = { via, to, at: nowIso(), by: who };
+          rec.wa_pending = null; rec.wa_fail = null;
+          logEvent(rec, who, 'customer notified on WhatsApp', to);
+        } else {
+          if (!rec.wa_pending && via === 'whatsapp_timeout') return J({ report: await reportOut(rec) });   // answered meanwhile
+          const opened = rec.wa_pending ? rec.wa_pending.at : '';
+          rec.wa_fail = { reason: via === 'whatsapp_no' ? 'said No' : 'not confirmed within 10 minutes', to, at: nowIso(), opened, by: who };
+          rec.wa_pending = null;
+          logEvent(rec, who, 'WhatsApp not sent', rec.wa_fail.reason);
+          if (window.AvrisMonitor) window.AvrisMonitor.report('WhatsApp not sent', via === 'whatsapp_no'
+            ? `${who} said the WhatsApp message to the customer did not send`
+            : 'The WhatsApp message was opened but not confirmed within 10 minutes', { number: (rec.cloud && rec.cloud.number) || rec.data.report_no, client: rec.client ? rec.client.id : '', by: who, sentry: false });
+        }
         markPending(rec, 'row'); await touch(rec, who); setTimeout(syncPending, 50);
         return J({ report: await reportOut(rec) });
       }
@@ -1039,6 +1109,10 @@
     if (path === '/api/clients' && String(method).toUpperCase() === 'POST') {
       try { return J(await newClient(body || {}, (who || 'Someone').trim() || 'Someone'), 201); }
       catch (e) { return E(e && e.message ? e.message : 'Could not add the client.', (e && e.status) || 502); }
+    }
+    if (path === '/api/feedback' && String(method).toUpperCase() === 'POST') {
+      try { return J(await sendFeedback(body || {}), 201); }
+      catch (e) { return E(e && e.message ? e.message : 'Could not save the feedback.', 500); }
     }
     if (path === '/api/clients/refresh' && String(method).toUpperCase() === 'POST') {
       try { const r = await refreshClients(); return J({ refreshed: !!r, at: r ? r.at : '' }); }

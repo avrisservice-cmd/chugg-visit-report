@@ -223,3 +223,48 @@ What changes:
 - The Reports tab and the three detail tabs get **Visited by** next to Prepared by (a new column at the end of the detail tabs).
 - Master login, **Staff**: add people, change role, mobile and email, or untick Active. Nobody is deleted.
 - Test: `python3 cloud/test/browser_visited.py` (made-up data only).
+
+## 14. Failure alerts, WhatsApp check, Sentry and Feedback (December 2026, protocol 12)
+
+1. In the LIVE script, fill the alert list near the top (it stays empty in GitHub because the repository is public):
+   `const ADMIN_ALERT_EMAILS = ['someone@avristech.com', 'other@avristech.com'];`
+   While it is empty, alerts go to avrisservice@gmail.com. It replaces the `ADMIN_EMAIL` script property (no longer used).
+2. Paste the rest of the new `cloud/Code.gs` around it, Save, pick `setup` and press **Run** (it adds the 7 pm summary
+   trigger next to the 7 am check), then **Deploy, Manage deployments**, the pencil, **New version**, **Deploy**.
+3. Sentry (optional, free Developer plan), see below. Then publish the app.
+
+What changes:
+- **Failure alerts.** Every email send, Drive write and sheet write in the script is checked. A failure writes a row to
+  **Errors** (time, user, client ID, report number, what failed, the error, app version, device) and emails
+  `ADMIN_ALERT_EMAILS`. The same error is emailed at most once every 10 minutes (the Alert column says "batched").
+  Requests refused on purpose (bad input, no permission) are logged as "not alerted". At about **7 pm** a summary of the
+  day's failures is emailed, only if there were any.
+- Failures only the phone can see are sent to the script and alerted the same way: an upload that fails three times
+  while online (for example a Google sign-in page instead of the register), and WhatsApp messages not confirmed.
+- **WhatsApp** goes through a wa.me link, so the app cannot see delivery. When the person comes back to the app it asks
+  "Did the WhatsApp message send?". No, or no answer within 10 minutes, is logged and alerted. The Reports tab shows the
+  WhatsApp status (sent and confirmed, not sent, not confirmed within 10 minutes, or waiting). If the app is closed, the
+  10 minutes are checked the next time it opens. No WhatsApp API is used, so there is no API response to check.
+- **Feedback** button on every screen (right edge): Bug, Wrong data or Idea, a description and an optional picture.
+  The app version, user, report number, device, outbox count and the last 20 log lines are attached. Saved in the
+  **Feedback** tab (Status New), emailed to the admins, queued on the phone when offline. Master tools, **Feedback**: mark
+  In progress or Fixed, with a reply.
+- **App version** (build date and commit, for example 2026.12.16-80674df) is sent with every request and feedback.
+
+### Sentry (crash reports from the phones)
+
+1. Go to sentry.io and sign up (the free Developer plan is enough: one user, 5,000 errors a month).
+2. Create a project: platform **Browser JavaScript**, name `avris-visit-report`, alerts "Alert me on every new issue".
+3. Open **Settings, Projects, avris-visit-report, Client Keys (DSN)** and copy the DSN
+   (it looks like `https://abc123@o456.ingest.sentry.io/789`).
+4. In **Settings, Projects, avris-visit-report, Security & Privacy** turn on **Data Scrubber**, **Use Default Scrubbers**
+   and **Prevent Storing of IP Addresses** (a second safety net; the app already scrubs).
+5. Put the DSN in `src/cloud.js` (`window.AVRIS_SENTRY_DSN = ... || 'https://...'`) and publish the app. The DSN is not a
+   secret: every browser that loads the app can see it. With it empty, Sentry is off.
+
+The app sends crashes and unhandled promise errors, tagged with app version, signed-in user, report type and report
+number. It never sends customer names, phone numbers or emails: `sendDefaultPii` is off, click breadcrumbs are off,
+and `beforeSend` replaces the open report's customer details, every client name on the phone, and any phone number or
+email address. The SDK (8.55.2) is built into the app file (`vendor/sentry/`), so it works with poor signal.
+
+Tests: `node cloud/test/run.js` and `python3 cloud/test/browser_alerts.py` (made-up data only).
