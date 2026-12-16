@@ -35,7 +35,7 @@ CHOICE_FIELDS = {"op_days": core.OP_DAYS, "nonveg": core.NONVEG,
                  **{f"st_{k}": core.YES_NO for k, _, _, _ in core.INST_STICKERS},
                  **{f"st_{k}_spot": core.STICKER_SPOTS for k, _, _, _ in core.INST_STICKERS},
                  **{f"st_{k}_reason": core.STICKER_REASONS for k, _, _, _ in core.INST_STICKERS},
-                 "st_contact_ok": core.YES_NO, "st_qr_ok": core.YES_NO}
+                 "st_contact_ok": core.YES_NO, "st_qr_ok": core.YES_NO, "visit_self": core.YES_NO}
 MULTI_FIELDS = {"issues": core.ISSUES, "includes": core.INCLUDES, "peak_days": core.PEAK_DAYS,
                 "examples": list(core.EXAMPLES), "existing_pick": core.EXISTING_OPTS, "route_pick": core.ROUTE_OPTS,
                 "action_pick": core.ACTIONS, "pending_pick": core.INST_PENDING, "mat_pick": [k for k, _, _ in core.INST_MATERIALS]}
@@ -99,13 +99,13 @@ def clean_field(key, v):
         return [o for o in MULTI_FIELDS[key] if o in v]
     if key == "people":
         return clean_people(v)
-    if key == "installers":   # names of the AVRIS people who installed the plant
+    if key in ("installers", "visited_by"):   # names of the AVRIS people who installed the plant or carried out the visit
         if not isinstance(v, list) or len(v) > 12 or not all(isinstance(x, str) for x in v):
-            raise BadInput("invalid value for installers")
+            raise BadInput(f"invalid value for {key}")
         out = []
         for x in v:
             x = core.cap_words(clean_str(x, 60).strip())
-            if x and x not in out:
+            if x and x.lower() not in [o.lower() for o in out]:
                 out.append(x)
         return out
     if key in NUM_FIELDS:   # readings and quantities: digits and one decimal point
@@ -204,7 +204,7 @@ def _post_rows(rc):
             ["ACTION TAKEN", core.action_line(rc).replace("\n", " ")],
             ["FOLLOW-UP", core.followup_line(rc).replace(" – ", ", ")],
             ["APPROVED BY", ", ".join(x for x in (rc["cust_name"], rc["cust_designation"]) if x) or "—"],
-            ["PREPARED BY", core.dash(rc["prepared_by"])], ["PHOTOS", str(len(rc["photos"]))]]
+            *[[k.upper(), v] for k, v in core.visit_lines(rc)], ["PHOTOS", str(len(rc["photos"]))]]
 
 
 def _inst_rows(rc):
@@ -222,7 +222,7 @@ def _inst_rows(rc):
             ["SOP EXPLAINED", core._note(rc.get("sop_ans", ""), rc.get("sop_to", "") if rc.get("sop_ans") == "Yes" else "")],
             ["FOLLOW-UP", "No" if rc.get("followup") == "No" else ", ".join(["Yes"] + (rc.get("pending_pick") or [])) if rc.get("followup") else "—"],
             ["APPROVED BY", ", ".join(x for x in (rc["cust_name"], rc["cust_designation"]) if x) or "—"],
-            ["PREPARED BY", core.dash(rc["prepared_by"])], ["PHOTOS", str(len(rc["photos"]))]]
+            *[[k.upper(), v] for k, v in core.visit_lines(rc)], ["PHOTOS", str(len(rc["photos"]))]]
 
 
 def summary_rows(rc):
@@ -268,7 +268,7 @@ def lead_rows(rc):
             ["KITCHEN DISTANCE", f"{rc['dist']} m" if rc["dist"] else "—"], ["RECOMMENDED", core.dash(size)],
             ["ISSUES", ", ".join(rc["issues"]) or "—"],
             ["FOLLOW-UP", core.followup_line(rc).replace(" – ", ", ")],
-            ["PEOPLE", people], ["PREPARED BY", core.dash(rc["prepared_by"])],
+            ["PEOPLE", people], *[[k.upper(), v] for k, v in core.visit_lines(rc)],
             ["APPROVED BY", ", ".join(x for x in (rc["cust_name"], rc["cust_designation"]) if x) or "—"],
             ["PHOTOS", str(len(rc["photos"]))]]
 
@@ -423,7 +423,7 @@ def _common_row(item, r, rc):
     return {
         "Customer": r["customer"], "Visit date": _d(r["visit_date"]), "Report date": _d(r["report_date"]), "Type": core.rtype(r),
         "Address": r["address"].replace("\n", ", "), "Contact": contact, "Phone": first.get("contact", ""), "Email": first.get("email", ""),
-        "Prepared by": r["prepared_by"], "Photos": len(item["photos"]),
+        "Prepared by": r["prepared_by"], "Visited by": ", ".join(core.visitors(r)), "Photos": len(item["photos"]),
         "Approved by (customer)": ", ".join(x for x in (r["cust_name"], r["cust_designation"]) if x),
         "Customer mobile": r["cust_mobile"], "Customer email": r["cust_email"], "Customer notified": item.get("notice") or "",
         "Remarks": str(r.get("remarks", "")).strip()}
@@ -645,7 +645,7 @@ def email_content(data_json, photos_json, extra_json):
             ("Waste generated", waste), ("Meals per day", core.meals_line(r)), ("People served per day", r["served"]),
             ("Recommended plant", core.effective_size(rc)), ("Space available", space),
             ("Distance to kitchen", f"{r['dist']} m" if r["dist"] else ""), ("Follow-up visit", follow),
-            ("Prepared by", r["prepared_by"])]
+            *core.visit_lines(r)]
     if core.is_inst(r):
         rows = [(k.title(), v) for k, v in _inst_rows(rc)]
     elif core.is_post(r):
@@ -661,7 +661,7 @@ def email_content(data_json, photos_json, extra_json):
                 ("Plant check problems", "; ".join(faults) if faults else "None"),
                 ("Root cause", r["root_cause"]), ("Action taken", core.action_line(r).replace("\n", " ")),
                 ("Waste generated", f"{r['waste_kg']} kg per day" if r["waste_kg"] else ""),
-                ("Follow-up visit", follow), ("Prepared by", r["prepared_by"])]
+                ("Follow-up visit", follow), *core.visit_lines(r)]
     rows.append(("Approved by customer", ", ".join(x for x in (r["cust_name"], r["cust_designation"]) if x)))
     rows = [(k, _val(v)) for k, v in rows]
     sender = str(extra.get("sender") or r["prepared_by"] or "").strip()
@@ -670,7 +670,7 @@ def email_content(data_json, photos_json, extra_json):
     files = [str(f) for f in extra.get("files") or []]
     cust = _val(r["customer"], "the site")
     intro = (f"Please find attached the site visit report for {cust}, visited on {core.fmt_date(r['visit_date'])}"
-             f"{' by ' + r['prepared_by'].strip() if r['prepared_by'].strip() else ''}.")
+             f"{' by ' + ', '.join(core.visitors(r)) if core.visitors(r) else ''}.")
     width = max(len(k) for k, _ in rows)
     text = ["Dear Team,", "", intro, ""]
     if note:
@@ -718,7 +718,7 @@ def notice_text(rc, email=False):
         if size:
             lines.append(f"Recommended plant: {size}" + (f" (waste {rc['waste_kg']} kg a day)" if str(rc.get("waste_kg", "")).strip() else ""))
     # No hour metre reading and no action taken in the message (December 2026). Prepared by comes before Approved by.
-    lines.append(f"Prepared by: {_val(rc['prepared_by'], 'AVRIS team')}")
+    lines += [f"{k}: {_val(v if v != '—' else '', 'AVRIS team')}" for k, v in core.visit_lines(rc)]
     who = ", ".join(x for x in (str(rc.get("cust_name", "")).strip(), str(rc.get("cust_designation", "")).strip()) if x)
     if who:
         lines.append(f"Approved by: {who}")

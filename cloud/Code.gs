@@ -27,7 +27,7 @@
  * Never "New deployment": that makes a new URL and every phone stops saving.
  */
 
-const PROTOCOL = 10;   // 7: separate registers per type. 8: one master register built around client IDs. 9: client step in the app. 10: resumable uploads, send IDs, daily health check
+const PROTOCOL = 11;   // 7: separate registers per type. 8: one master register built around client IDs. 9: client step in the app. 10: resumable uploads, send IDs, daily health check. 11: visited by, staff list
 const MASTER_NAME = 'AVRIS CHUGG Master Register';
 const MASTER_ID_DEFAULT = '1F9fmcnxBwYQcTvt4PdKpGIRQ91uEilrCAcv_pfHeMlo';   // used until the MASTER_ID script property is set
 const ROOT_NAME = 'AVRIS Visit Reports';
@@ -63,7 +63,7 @@ const FEEDBACK_COLS = ['Submitted at (IST)', 'Submitted by', 'Role', 'Screen', '
 const PRE_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Visit date', 'Address', 'Site type', 'Contact', 'Phone', 'Email',
   'People served/day', 'Meals per day', 'Waste per day (kg)', 'Recommended plant', 'Plant space (ft)', 'Distance to kitchen (m)',
   'Follow-up', 'Prepared by', 'Generated at (IST)', 'Record status', 'Lead status', 'Photos', 'Drive folder', 'PDF', 'Last updated (IST)',
-  'Type', 'Report date', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified', 'Remarks'];
+  'Type', 'Report date', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified', 'Remarks', 'Visited by'];
 const INST_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Installation date', 'Visit date', 'Report date', 'Unloaded at site on',
   'Installed by', 'Plant number', 'Plant description', 'Site code', 'Address', 'Contact', 'Phone', 'Email',
   '10. Water hardness', '11. Residual chlorine', '12. Valve on gas holder', '13. Flexi hose holder to balloon',
@@ -72,7 +72,7 @@ const INST_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Installation date', '
   '22. CHUGG logo sticker', '23. AVRIS logo sticker', '24. Contact us sticker', '25. QR code sticker',
   '26. SOP explained to', '27. Follow-up / pending work', '28. Materials handed over',
   'Prepared by', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified', 'Remarks',
-  'Photos', 'Type', 'Generated at (IST)', 'Record status', 'Drive folder', 'PDF', 'Last updated (IST)'];
+  'Photos', 'Type', 'Generated at (IST)', 'Record status', 'Drive folder', 'PDF', 'Last updated (IST)', 'Visited by'];
 const POST_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Visit date', 'Report date', 'Visit reason', 'Problem reported',
   'Installed on', 'Commissioned on', 'Complaint received on', 'Complaint by', 'Plant model', 'Serial number',
   'Address', 'Contact', 'Phone', 'Email', 'Number of bins', 'Weight per bin (kg)', 'Waste per day (kg)',
@@ -82,7 +82,7 @@ const POST_COLS = ['Report no.', 'Seq', 'FY', 'Customer', 'Visit date', 'Report 
   'Sludge / recirculation pump', 'Float switch', 'Sensor and controller', 'Booster pump', 'Gas stove', 'IoT device',
   'pH (paper)', 'pH (IoT)', 'Root cause', 'Action taken', 'Parts repaired', 'Parts replaced', 'Internal action notes', 'Follow-up',
   'Prepared by', 'Approved by (customer)', 'Customer mobile', 'Customer email', 'Customer notified', 'Remarks',
-  'Photos', 'Type', 'Generated at (IST)', 'Record status', 'Drive folder', 'PDF', 'Last updated (IST)'];
+  'Photos', 'Type', 'Generated at (IST)', 'Record status', 'Drive folder', 'PDF', 'Last updated (IST)', 'Visited by'];
 const DETAIL_COLS = { pre: PRE_COLS, inst: INST_COLS, post: POST_COLS };
 const DETAIL_NUMERIC = {
   pre: ['Seq', 'People served/day', 'Meals per day', 'Waste per day (kg)', 'Distance to kitchen (m)', 'Photos'],
@@ -235,6 +235,7 @@ function doPost(e) {
       case 'client_approve': return json_(opClientApprove_(req));
       case 'client_merge': return json_(opClientMerge_(req));
       case 'client_update': return json_(opClientUpdate_(req));
+      case 'staff_save': return json_(opStaffSave_(req));
       default: throw new Error('Unknown request.');
     }
   } catch (err) {
@@ -434,7 +435,39 @@ function opClients_(req) {
     o.fill = f;
     return o;
   });
-  return { ok: true, clients: clients, reports: reports, at: new Date().toISOString() };
+  return { ok: true, clients: clients, reports: reports, staff: staffList_(m), at: new Date().toISOString() };
+}
+
+// ------------------------------------------------------------------ staff
+const STAFF_ROLES = ['Technician', 'Report writer', 'Both'];
+function staffList_(m) {
+  return tab_(m, 'Staff').rows.filter(function (r) { return String(r['Name'] || '').trim(); }).map(function (r) {
+    return { name: String(r['Name']).trim(), role: String(r['Role'] || ''), mobile: String(r['Mobile'] || ''), email: String(r['Email'] || ''),
+      active: String(r['Active'] || 'Yes') !== 'No' };
+  });
+}
+/** Master only: add a person to Staff, or change one (found by their current name). Nobody is deleted: set Active to No. */
+function opStaffSave_(req) {
+  adminOk_(req);
+  const p = req.person || {};
+  const name = clean_(p.name, 60);
+  if (!name) throw new Error('Type the name.');
+  const role = String(p.role || '');
+  if (role && STAFF_ROLES.indexOf(role) < 0) throw new Error('Role must be Technician, Report writer or Both.');
+  const email = String(p.email || '').trim().toLowerCase();
+  if (email && !/^[^\s@,;<>]+@[^\s@,;<>]+\.[a-z]{2,}$/.test(email)) throw new Error('"' + email + '" is not an email address.');
+  return withLock_(function () {
+    const m = master_();
+    const t = tab_(m, 'Staff');
+    const key = function (s) { return String(s || '').trim().toLowerCase(); };
+    const orig = String(req.original || '').trim();
+    const hit = orig ? t.rows.filter(function (r) { return key(r['Name']) === key(orig); })[0] : null;
+    if (orig && !hit) throw new Error('There is no ' + orig + ' in Staff.');
+    if (t.rows.some(function (r) { return key(r['Name']) === key(name) && r !== hit; })) throw new Error(name + ' is already in Staff.');
+    const row = { 'Name': name, 'Role': role, 'Mobile': mobile_(p.mobile), 'Email': email, 'Active': p.active === false || p.active === 'No' ? 'No' : 'Yes' };
+    if (hit) setCells_(t, hit._row, row); else appendObj_(t, row);
+    return { ok: true, staff: staffList_(m) };
+  });
 }
 
 const CLIENT_FIELDS = { name: 'Client name', site: 'Site name', address: 'Address', city: 'City', contact: 'Contact person', designation: 'Designation',
@@ -610,7 +643,7 @@ function reportRow_(m, kind, no, row, o) {
   };
   if (row['Visit date']) out['Visit date'] = date_(row['Visit date']);
   if (row['Prepared by']) out['Prepared by'] = row['Prepared by'];
-  const vby = kind === 'inst' ? row['Installed by'] : row['Prepared by'];
+  const vby = row['Visited by'] || (kind === 'inst' ? row['Installed by'] : row['Prepared by']);
   if (vby) out['Visited by'] = vby;
   if (links.pdf) out['PDF link'] = links.pdf;
   if (links.word) out['Word link'] = links.word;

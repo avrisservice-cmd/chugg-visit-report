@@ -146,6 +146,29 @@ def rtype(r):
     return t if t in (POST, INST) else PRE
 
 
+def visitors(r):
+    """Who carried out the visit. Installation reports: the installers. Otherwise the person preparing the report,
+    unless "I did this visit myself" is unticked; then the technicians picked, plus any typed under Other."""
+    me = str(r.get("prepared_by", "")).strip()
+    if r.get("report_type") == INST:
+        names = [str(x).strip() for x in r.get("installers") or [] if str(x).strip()]
+        return names or ([me] if me else [])
+    if r.get("visit_self", "Yes") != "No":
+        return [me] if me else []
+    names = [str(x).strip() for x in r.get("visited_by") or [] if str(x).strip()]
+    names += [x.strip() for x in re.split(r"[,;\n]", str(r.get("visited_other", ""))) if x.strip()]
+    return list(dict.fromkeys(names))
+
+
+def visit_lines(r):
+    """One line when the same person visited and prepared the report, two when they differ."""
+    me = str(r.get("prepared_by", "")).strip()
+    names = visitors(r)
+    if not names or names == [me]:
+        return [("Visited and prepared by", me or "—")]
+    return [("Visited by", ", ".join(names)), ("Prepared by", me or "—")]
+
+
 def is_inst(r):
     return rtype(r) == INST
 
@@ -909,6 +932,8 @@ def new_report(existing_count, report_type=PRE):
         "photos": [], "plant_size": "", "rec_extra": "",
         "followup": "", "followup_when": "", "remarks": "",
         "prepared_by": "", "prepared_sig": [], "prepared_sig_img": "",
+        # who carried out the visit: the person preparing the report (default), or technicians picked from Staff
+        "visit_self": "Yes", "visited_by": [], "visited_other": "",
         # customer sign-off
         "cust_role": "Customer", "cust_name": "", "cust_designation": "", "cust_mobile": "", "cust_email": "",
         "cust_sig": [], "cust_sig_img": "",
@@ -1137,6 +1162,8 @@ def missing(r):
     if followup_open(r):
         need(r["followup_when"].strip(), "Follow-up: when", "followup")
     need(r["prepared_by"].strip(), "Prepared by: name", "check")
+    if not is_inst(r) and r.get("visit_self", "Yes") == "No":
+        need(visitors(r), "Visit carried out by: pick who did the visit", "basics")
     need(r["prepared_sig"] or r.get("prepared_sig_img"), "Prepared by: signature", "check")
     need(str(r.get("cust_name", "")).strip(), "Customer sign-off: name", "check")
     need(str(r.get("cust_designation", "")).strip(), "Customer sign-off: designation", "check")
@@ -1313,7 +1340,9 @@ def _sign_block(r):
     """Prepared by (AVRIS) on the left, the customer's approval on the right."""
     cust_extra = [x for x in (r.get("cust_designation", "").strip(),
                               ("Date: " + fmt_date(r["report_date"])) if str(r.get("report_date", "")).strip() else "") if x]
-    return ("sign", [("PREPARED BY (AVRIS)", r["prepared_by"].strip(), r["prepared_sig"], r.get("prepared_sig_img", ""), []),
+    vl = visit_lines(r)
+    left = ("VISITED AND PREPARED BY (AVRIS)", []) if len(vl) == 1 else ("PREPARED BY (AVRIS)", [f"Visited by: {vl[0][1]}"])
+    return ("sign", [(left[0], r["prepared_by"].strip(), r["prepared_sig"], r.get("prepared_sig_img", ""), left[1]),
                      (f"APPROVED BY {cust_role(r).upper()}", r.get("cust_name", "").strip(), r.get("cust_sig") or [], r.get("cust_sig_img", ""), cust_extra)])
 
 
@@ -1546,7 +1575,7 @@ def _post_pages(r, view):
         extra.append(("row", "CHUGG plant model / serial number", " / ".join(x for x in (r.get("plant_model", ""), str(r.get("serial_no", "")).strip()) if x)))
     if view != "customer" and str(r.get("remarks", "")).strip():
         extra.append(("row", "Remarks", r["remarks"].strip()))
-    head = [f"{FORM_REF}     {FORM_REV}", f"S.No: {no}", f"Name: {r['prepared_by'] or '—'}     Date of Visit: {visit_dates(r)}"]
+    head = [f"{FORM_REF}     {FORM_REV}", f"S.No: {no}", f"Name: {', '.join(visitors(r)) or '—'}     Date of Visit: {visit_dates(r)}"]
     p1 = {"title": "Post Installation Visit Report – CHUGG", "sub": head, "blocks": rows}
     p2 = {"title": "Post Installation Visit Report – CHUGG (continued)", "sub": [f"Customer: {cust}     S.No: {no}"], "blocks": rows2 + extra}
     p3 = {"title": None, "sub": [], "blocks": [("h", "Photographs"), ("photos", _photo_items(r)), _sign_block(r)]}
@@ -1814,7 +1843,7 @@ def _inst_pages(r, view):
     rows.append(("row", 28, "Materials handed over to customer", join(mats, ref(TAG_MATERIALS)) if mats else "—"))
     extra = [("sec", "Additional details"),
              ("row", "", "Date of report", _dt(r.get("report_date"))),
-             ("row", "", "Prepared by (AVRIS)", dash(r["prepared_by"]))]
+             *[("row", "", k + " (AVRIS)", dash(v)) for k, v in visit_lines(r)]]
     if view != "customer" and str(r.get("remarks", "")).strip():
         extra.append(("row", "", "Remarks", r["remarks"].strip()))
     head = [f"{INST_FORM_REF}     {FORM_REV}", f"S.No: {no}", f"Name: {installers_line(r)}     Date of Visit: {visit_dates(r)}"]
@@ -2702,6 +2731,7 @@ def export_csv(r, path, view="team"):
             w.writerow(["", "Internal note on action (AVRIS only)", str(r["action_internal"]).strip().replace("\n", " | ")])
         if not is_post(r) and not is_inst(r):
             w.writerow(["", "Recommendation", " ".join(rec_paragraphs(r))])
+        w.writerow(["", "Visited by", ", ".join(visitors(r))])
         w.writerow(["", "Prepared by", r["prepared_by"]])
         w.writerow(["", "Signed off by", cust_role(r)])
         w.writerow(["", "Approved by customer", r.get("cust_name", "")])

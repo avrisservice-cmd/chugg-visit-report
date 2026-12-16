@@ -67,10 +67,10 @@ const generate = (w, type, d, row, extra = {}) => {
   return { number: iss.number, client: r.client_id };
 };
 
-test('ping reports protocol 10 and the master sheet', () => {
+test('ping reports protocol 11 and the master sheet', () => {
   const w = world();
   const p = w.ok('ping');
-  assert.strictEqual(p.protocol, 10);
+  assert.strictEqual(p.protocol, 11);
   assert.strictEqual(p.sheet_url, w.ss.getUrl());
   ['Client View', 'Staff', 'Outbox', 'Errors', 'Feedback', 'S.A details', 'INST details', 'P.I details', 'Hour metre readings'].forEach((n) => {
     if (n !== 'Client View') assert.ok(w.sheet(n), n + ' tab made');
@@ -357,6 +357,28 @@ test('the daily health check passes quietly, and emails the admins when somethin
   delete w.env._props.MASTER_ID; vm.runInContext('MASTER_ = null', w.ctx);
   w.env._props.MASTER_ID = 'missing';
   assert.match(w.ctx.dailyHealthCheck(), /Master register: The master register/);
+});
+
+test('Visited by goes to the Reports tab and the detail tab', () => {
+  const w = world();
+  const g = generate(w, 'post', draft(400), { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001', 'Prepared by': 'TEST Writer', 'Visited by': 'TEST Tech A, TEST Tech B' });
+  const r = w.sheet('Reports').objects().find((x) => x['Report number'] === g.number);
+  assert.strictEqual(r['Visited by'], 'TEST Tech A, TEST Tech B');
+  assert.strictEqual(r['Prepared by'], 'TEST Writer');
+  assert.strictEqual(w.sheet('P.I details').objects().find((x) => x['Report no.'] === g.number)['Visited by'], 'TEST Tech A, TEST Tech B');
+});
+
+test('staff: everyone gets the list; only the master adds and changes people', () => {
+  const w = world();
+  w.ok('ping');   // makes the Staff tab
+  w.sheet('Staff').data.push(['TEST Tech A', 'Technician', '', '', 'Yes']);
+  assert.deepStrictEqual(w.ok('clients').staff.map((x) => x.name), ['TEST Tech A']);
+  assert.match(w.call('staff_save', { person: { name: 'TEST Sneaky' } }).error, /master password/);
+  w.ok('staff_save', { password: PW, person: { name: 'TEST Tech B', role: 'Both', mobile: '+91 90000 11111' } });
+  assert.match(w.call('staff_save', { password: PW, person: { name: 'test tech b' } }).error, /already in Staff/);
+  assert.match(w.call('staff_save', { password: PW, person: { name: 'TEST X', role: 'Boss' } }).error, /Role must be/);
+  const l = w.ok('staff_save', { password: PW, original: 'TEST Tech A', person: { name: 'TEST Tech A', role: 'Technician', active: false } }).staff;
+  assert.deepStrictEqual(l.map((x) => [x.name, x.role, x.active, x.mobile]), [['TEST Tech A', 'Technician', false, ''], ['TEST Tech B', 'Both', true, '9000011111']]);
 });
 
 console.log(`\n${passed} tests passed`);

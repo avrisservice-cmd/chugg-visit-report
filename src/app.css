@@ -859,3 +859,6 @@ body.dark .cl-card, body.dark .cl-prev, body.dark .cl-item { border-color: var(-
 .outbox-badge.busy::before { content: '⟳ '; }
 .ob-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .ob-list li { border-top: 1px solid #d1d5db; padding-top: 6px; font-size: 15px; }
+.tickrow { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; cursor: pointer; }
+.tick-in { width: 24px; height: 24px; accent-color: var(--ink); flex: none; }
+.cl-item.inactive { opacity: .6; }

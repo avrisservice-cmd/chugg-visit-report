@@ -1045,6 +1045,9 @@
         group('CLIENTS', h('div', { class: 'stack' },
           h('p', { class: 'hint', style: 'margin:0' }, 'Approve, edit or merge the clients employees add in the field, and add new clients yourself.'),
           btn('Open clients', 'primary', () => { location.hash = '#/admin/clients'; }, { small: true }))),
+        group('STAFF', h('div', { class: 'stack' },
+          h('p', { class: 'hint', style: 'margin:0' }, 'Technicians and report writers. Technicians appear as buttons under "Visit carried out by" and "Who installed the plant".'),
+          btn('Open staff', 'primary', () => { location.hash = '#/admin/staff'; }, { small: true }))),
         group('TEST DATA', testGroup()),
         group('INSTALLER NAMES (INSTALLATION REPORT)', namesGroup()),
         group('ALL REPORTS IN THE REGISTER (SPREADSHEET)', registerGroup()),
@@ -1305,6 +1308,54 @@
     const stop = () => { window.removeEventListener('avris-clients', onRefresh); window.removeEventListener('hashchange', stop); };
     window.addEventListener('hashchange', stop);
     api('POST', '/api/clients/refresh').catch(() => {});
+  }
+
+  // Master login: the Staff list. Add people, change their role, mobile or email, or set them inactive.
+  async function showAdminStaff() {
+    if (!isAdmin()) { location.replace('#/'); return; }
+    S.screen = 'adminstaff';
+    let all = null;
+    const table = h('div', { class: 'cl-list' });
+    const paint = () => {
+      if (!all) { table.replaceChildren(h('p', { class: 'empty spin' }, 'Loading staff…')); return; }
+      table.replaceChildren(...(all.length ? all.map((p) => h('button', { type: 'button', class: 'cl-item' + (p.active ? '' : ' inactive'), onclick: () => edit(p) },
+        h('span', { class: 'cl-main' }, h('b', null, p.name), h('small', null, [p.role || 'Role not set', p.mobile, p.email].filter(Boolean).join(' · '))),
+        p.active ? null : h('span', { class: 'cl-badge merged' }, 'INACTIVE'))) : [h('p', { class: 'empty', style: 'margin:0' }, 'Nobody in Staff yet. Add the technicians and report writers.')]));
+    };
+    const load = async () => {
+      try { const r = await adminCall('clients'); all = (r.staff || []).sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name)); paint(); window.AvrisLocal.refreshClients().catch(() => {}); }
+      catch (e) { table.replaceChildren(h('div', { class: 'notice warn', style: 'margin:0' }, e.message)); }
+    };
+    async function edit(p) {
+      const isNew = !p;
+      p = p || { name: '', role: 'Technician', mobile: '', email: '', active: true };
+      const vals = { name: p.name, mobile: p.mobile, email: p.email };
+      let role = p.role || '', active = p.active !== false;
+      const roleRow = h('div', { class: 'chips' });
+      const paintRole = () => roleRow.replaceChildren(...['Technician', 'Report writer', 'Both'].map((r) => h('button', { type: 'button', class: 'chip' + (role === r ? ' on' : ''), onclick: () => { role = r; paintRole(); } }, r)));
+      paintRole();
+      const act = h('input', { type: 'checkbox', class: 'tick-in', checked: active || null, onchange: () => { active = act.checked; } });
+      const fe = (k, label, o = {}) => fieldEl(label, { ...o, get: () => vals[k], set: (v) => { vals[k] = v; } }).el;
+      const body = h('div', { class: 'stack' }, fe('name', 'NAME *', { cap: 'words' }), group('ROLE', roleRow), fe('mobile', 'MOBILE', { type: 'tel', inputmode: 'tel' }), fe('email', 'EMAIL', { type: 'email', cap: 'lower' }),
+        h('label', { class: 'tickrow' }, act, h('span', null, 'Active (shown in the app)')),
+        isNew ? null : h('p', { class: 'hint', style: 'margin:0' }, 'Renaming does not change reports already made. To remove someone, untick Active.'));
+      for (;;) {
+        const v = await modal({ title: isNew ? 'Add a person' : p.name, wide: true, body, actions: [{ label: 'Cancel', value: false }, { label: isNew ? 'Add' : 'Save', kind: 'primary', value: true }] });
+        if (!v) return;
+        if (!vals.name.trim()) { toast('Type the name.', 'err'); continue; }
+        try { const r = await adminCall('staff_save', { original: isNew ? '' : p.name, person: { ...vals, role, active } }); all = r.staff; paint(); toast('Saved', 'ok'); window.AvrisLocal.refreshClients().catch(() => {}); return; }
+        catch (e) { toast(e.message, 'err'); }
+      }
+    }
+    screen({
+      header: [h('div', { class: 'row between' }, tag(['Master login', true], ['Staff', false])),
+        ...title('Staff', 'The people who visit sites and write reports. Only the master login can change this list.')],
+      body: h('div', { class: 'stack' }, h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px' }, btn('+ Add a person', 'primary', () => edit(null), { small: true })), table),
+      footer: [btn('Master tools', '', () => { location.hash = '#/admin'; }, { fixed: true, w: 140 }), btn('Home', 'primary', goHome)],
+      size: 'full',
+    });
+    paint();
+    await load();
   }
 
   // Master login: the Clients screen. Approve, edit or merge clients, and add clients directly (Active at once).
@@ -1699,7 +1750,39 @@
   }
   // Installer names: the buttons come from the Google register (set by the master login), with the built-in list
   // as a fallback. A name typed here is kept on this device and sent to the register as a suggestion for the master.
-  const sharedNames = () => { try { const v = JSON.parse(LS.get('avris.installers.shared') || 'null'); return Array.isArray(v) && v.length ? v : (S.meta.inst_installers || []); } catch { return S.meta.inst_installers || []; } };
+  const sharedNames0 = () => { try { const v = JSON.parse(LS.get('avris.installers.shared') || 'null'); return Array.isArray(v) && v.length ? v : (S.meta.inst_installers || []); } catch { return S.meta.inst_installers || []; } };
+  // Technicians from the Staff tab (active, role Technician, Both or not set), kept on the phone with the client list.
+  const staffTechs = () => (S.staff || []).filter((p) => p.active && p.role !== 'Report writer').map((p) => p.name);
+  const sharedNames = () => [...new Set([...staffTechs(), ...sharedNames0()])];
+  async function loadStaff() { try { S.staff = (await api('GET', '/api/staff')).staff || []; } catch { /* keep what we have */ } }
+  window.addEventListener('avris-clients', loadStaff);
+  setTimeout(loadStaff, 1000);
+  // Who carried out the visit: by default the person preparing the report. Untick to pick technicians from Staff.
+  function visitField() {
+    const self = R.visit_self !== 'No';
+    const tick = h('input', { type: 'checkbox', class: 'tick-in', checked: self || null, onchange: () => { setField('visit_self', tick.checked ? 'Yes' : 'No'); renderStep(true); } });
+    const box = h('div', { class: 'stack', style: 'gap:8px' }, h('label', { class: 'tickrow' }, tick, h('span', null, 'I did this visit myself')));
+    fieldRegs.set('visit_self', { el: tick, sync() { tick.checked = R.visit_self !== 'No'; } });
+    if (self) {
+      box.append(h('p', { class: 'hint', style: 'margin:0' }, `The report says: Visited and prepared by ${R.prepared_by || ID.name || 'you'}. Untick if a technician did the visit and you are writing it up.`));
+      return group('VISIT CARRIED OUT BY *', box);
+    }
+    const list = () => R.visited_by || [];
+    const names = [...new Set([...staffTechs(), ...list()])];
+    const put = (arr) => { setField('visited_by', arr); renderStep(true); };
+    const otherOn = S.visitOther === R.id || !!String(R.visited_other || '').trim();
+    box.append(
+      h('p', { class: 'hint', style: 'margin:0' }, 'Tap everyone who did the visit.'),
+      h('div', { class: 'chips' }, names.map((nm) => { const on = list().includes(nm); return h('button', { type: 'button', class: 'chip' + (on ? ' on' : ''), 'aria-pressed': String(on), onclick: () => put(on ? list().filter((x) => x !== nm) : [...list(), nm]) }, nm); }),
+        h('button', { type: 'button', class: 'chip' + (otherOn ? ' on' : ''), 'aria-pressed': String(otherOn), onclick: () => {
+          if (otherOn) { S.visitOther = ''; setField('visited_other', ''); } else S.visitOther = R.id;
+          renderStep(true); if (!otherOn) setTimeout(() => { const r = fieldRegs.get('visited_other'); if (r && r.el && r.el.focus) r.el.focus(); }, 60);
+        } }, 'Other')),
+      otherOn ? F('visited_other', 'OTHER: TYPE THE NAMES (SEPARATE WITH COMMAS)', { ph: 'For example Ravi, Kumar', cap: 'words' }) : null,
+      !names.length ? h('p', { class: 'hint', style: 'margin:0' }, `No technicians in the Staff list on this phone yet. Use Other, or ask ${MASTER_NAME} to add them in Staff.`) : null,
+      h('p', { class: 'hint', style: 'margin:0' }, `The report says: Visited by (these names) and Prepared by ${R.prepared_by || ID.name || 'you'}.`));
+    return group('VISIT CARRIED OUT BY *', box);
+  }
   function queueName(name) {
     let q = []; try { q = JSON.parse(LS.get('avris.names.queue') || '[]'); } catch { q = []; }
     if (!q.includes(name)) q.push(name);
@@ -1835,7 +1918,8 @@
       cols(DF('visit_date', 'DATE OF VISIT *', { onChange: check }), DF('report_date', 'REPORT DATE *', { onChange: check })),
       warn,
       isPostR() ? DF('end_date', 'LAST DAY OF VISIT (ONLY IF MORE THAN ONE DAY)', { clear: true }) : null,
-      isInstR() ? installersField() : DF('prev_visit', 'PREVIOUS VISIT (IF ANY)', { clear: true }),
+      isInstR() ? installersField() : visitField(),
+      isInstR() ? null : DF('prev_visit', 'PREVIOUS VISIT (IF ANY)', { clear: true }),
       F('address', 'ADDRESS *', { ph: 'Street, area, city', multi: true, spell: true }),
       isInstR() ? F('site_code', "CUSTOMER'S SITE CODE (ONLY IF THEY HAVE ONE)", { ph: 'For example BG065', cap: 'upper' }) : null,
     ];
@@ -2735,7 +2819,9 @@
     return [warn, h('div', { class: 'only-narrow' }, reportOverview({ dark: true })),
       h('div', { class: 'subhead' }, 'AVRIS'),
       isInstR() ? h('div', { class: 'notice', style: 'margin:0' }, 'Section 3 of 3: Sign-off. You sign for AVRIS. Someone from the site signs. Then check the preview and generate the report.') : null,
-      F('prepared_by', isInstR() ? 'YOUR NAME (YOU SIGN FOR AVRIS) *' : 'PREPARED BY *', { ph: 'Your name', onInput: () => { if (S.onName) S.onName(); } }), group('SIGNATURE *', sig),
+      F('prepared_by', isInstR() ? 'YOUR NAME (YOU SIGN FOR AVRIS)' : 'PREPARED BY', { ph: 'Your sign-in name', readonly: true }),
+      h('p', { class: 'hint', style: 'margin:6px 0 0' }, 'Filled in with the name you signed in with. It cannot be changed here.'),
+      group('SIGNATURE *', sig),
       h('div', { class: 'subhead' }, role() === 'User' ? 'USER' : 'CUSTOMER'),
       cust,
       h('div', { class: 'subhead' }, 'PREVIEW'),
@@ -3382,6 +3468,7 @@
     if ((m = /^\/client\/new\/(pre|inst|post)$/.exec(hash))) return showClientPick({ type: TYPE_OF_KEY[m[1]] });
     if ((m = /^\/client\/r\/([a-f0-9]+)$/.exec(hash))) return showClientPick({ rid: m[1] });
     if ((m = /^\/admin\/clients(?:\/((?:AVC)-\d+))?$/.exec(hash))) return showAdminClients(m[1] || '');
+    if (hash === '/admin/staff') return showAdminStaff();
     return showHome();
   }
 

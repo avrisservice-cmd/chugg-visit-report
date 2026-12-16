@@ -540,7 +540,7 @@
       try {
         await flushClientQueue(false);
         const r = await cl.call('clients', {}, 45000);
-        const data = { clients: r.clients || [], reports: r.reports || [], at: r.at || nowIso() };
+        const data = { clients: r.clients || [], reports: r.reports || [], staff: r.staff || [], at: r.at || nowIso() };
         await putKv(CL_CACHE, data);
         fire('avris-clients');
         return data;
@@ -745,6 +745,7 @@
     }
 
     if (p === '/api/clients' && method === 'GET') return J(await searchClients(q.get('q') || ''));
+    if (p === '/api/staff' && method === 'GET') return J({ staff: (await clientsCache()).staff || [] });
     if ((m = /^\/api\/clients\/((?:AVC|NEW)-[A-Z0-9]+)$/.exec(p)) && method === 'GET') {
       const { list } = await knownClients();
       const c = resolveClient(list, m[1]);
@@ -769,6 +770,12 @@
       if (method === 'PUT') {
         const bad = needEditable(rec); if (bad) return bad;
         if (!body || typeof body.fields !== 'object') return E('Expected JSON.');
+        // Prepared by is the signed-in person, set when the report is made. It cannot be typed over.
+        if ('prepared_by' in body.fields) {
+          delete body.fields.prepared_by;
+          if (!String(rec.data.prepared_by || '').trim() && who !== 'Someone') body.fields.prepared_by = who;
+          if (!Object.keys(body.fields).length) return J({ report: await reportOut(rec) });
+        }
         let res;
         try { res = await pyJson('apply_fields', [dataOf(rec), JSON.stringify(body.fields)]); } catch (e) { return E(e.message); }
         if (res.data.report_no !== rec.data.report_no) {
@@ -840,6 +847,7 @@
       if (act === 'send' && method === 'POST') {
         const bad = needEditable(rec); if (bad) return bad;
         if (!previewOk(rec)) return E('Open the preview first and check every page, then generate.', 409, { preview: true });
+        if (!String(rec.data.prepared_by || '').trim() && who !== 'Someone') rec.data = (await pyJson('apply_fields', [dataOf(rec), JSON.stringify({ prepared_by: who })])).data;
         const tidied = await pyJson('tidy', [dataOf(rec)]);   // capital letters on names, places and sentences
         if (tidied.changed.length) { rec.data = tidied.data; logEvent(rec, who, 'capitalisation tidied', tidied.changed.join(', ')); }
         const d = await pyJson('derive', [dataOf(rec), photosOf(rec)]);

@@ -206,3 +206,20 @@ What changes:
   Google then emails avrisservice@gmail.com that the trigger failed. Run `setup` again to renew the permission.
 - Tests: `node cloud/test/run.js` (script) and `python3 cloud/test/browser_reliability.py` (airplane mode, closed tab,
   lost answers, 20 photos, two phones), made-up data only.
+
+## 13. Visited by and the Staff list (December 2026, protocol 11)
+
+1. Paste the new `cloud/Code.gs`, Save, **Deploy, Manage deployments**, the pencil, **New version**, **Deploy**.
+2. Publish the app. Then, in the master login, open **Staff** and set each person's role (Technician, Report writer or Both).
+   Technicians (and people whose role is not set yet) appear as buttons in the app.
+
+What changes:
+- **Prepared by** is the name the person signed in with. It is filled in when the report is made and cannot be changed.
+- **Visit carried out by** (step 1 of pre- and post-installation reports): "I did this visit myself" is ticked. Untick it
+  to tap one or more technicians from Staff, or Other to type names. Installation reports use "Who installed the plant?"
+  for this, which now also offers the technicians from Staff.
+- PDF, Word, email and WhatsApp: one line "Visited and prepared by: Name" when it is the same person; otherwise
+  "Visited by: Names" and "Prepared by: Name", then "Approved by". The post-installation form's "Name" field shows who visited.
+- The Reports tab and the three detail tabs get **Visited by** next to Prepared by (a new column at the end of the detail tabs).
+- Master login, **Staff**: add people, change role, mobile and email, or untick Active. Nobody is deleted.
+- Test: `python3 cloud/test/browser_visited.py` (made-up data only).
