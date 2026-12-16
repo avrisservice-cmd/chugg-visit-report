@@ -27,7 +27,7 @@
  * Never "New deployment": that makes a new URL and every phone stops saving.
  */
 
-const PROTOCOL = 8;   // 7: separate registers per type. 8: one master register built around client IDs
+const PROTOCOL = 9;   // 7: separate registers per type. 8: one master register built around client IDs. 9: client step in the app
 const MASTER_NAME = 'AVRIS CHUGG Master Register';
 const MASTER_ID_DEFAULT = '1F9fmcnxBwYQcTvt4PdKpGIRQ91uEilrCAcv_pfHeMlo';   // used until the MASTER_ID script property is set
 const ROOT_NAME = 'AVRIS Visit Reports';
@@ -183,6 +183,7 @@ function doPost(e) {
       case 'client_new': return json_(opClientNew_(req));
       case 'client_approve': return json_(opClientApprove_(req));
       case 'client_merge': return json_(opClientMerge_(req));
+      case 'client_update': return json_(opClientUpdate_(req));
       default: throw new Error('Unknown request.');
     }
   } catch (err) {
@@ -337,29 +338,117 @@ function opNotify_(req) {
 }
 
 // ------------------------------------------------------------------ clients
-/** List of clients for the app's picker (merged clients are left out; their reports belong to the survivor). */
+/** The client list for the app (cached on the phone for offline search), with every report's summary and the
+ *  fields a new report can be pre-filled from. Merged clients are included with their pointer. */
 function opClients_(req) {
   const m = master_();
-  const out = tab_(m, 'Clients').rows.filter(function (c) { return c['Client ID'] && c['Status'] !== 'Merged'; }).map(function (c) {
-    return { id: String(c['Client ID']), status: String(c['Status']), name: String(c['Client name']), site: String(c['Site name'] || ''),
-      city: String(c['City'] || ''), address: String(c['Address'] || ''), contact: String(c['Contact person'] || ''),
-      designation: String(c['Designation'] || ''), mobile: String(c['Mobile'] || ''), email: String(c['Email'] || ''), size: String(c['CHUGG size'] || '') };
+  const fmtD = function (v) { return v instanceof Date ? Utilities.formatDate(v, TZ, 'dd/MM/yyyy') : String(v || ''); };
+  const clients = tab_(m, 'Clients').rows.filter(function (c) { return c['Client ID']; }).map(function (c) {
+    return { id: String(c['Client ID']), status: String(c['Status'] || ''), name: String(c['Client name'] || ''), site: String(c['Site name'] || ''),
+      address: String(c['Address'] || ''), city: String(c['City'] || ''), contact: String(c['Contact person'] || ''),
+      designation: String(c['Designation'] || ''), mobile: String(c['Mobile'] || ''), email: String(c['Email'] || ''),
+      size: String(c['CHUGG size'] || ''), installed: fmtD(c['Installed on']), commissioned: fmtD(c['Commissioned on']),
+      serial: String(c['Plant serial no.'] || ''), merged_into: String(c['Merged into'] || ''), notes: String(c['Notes'] || ''),
+      created_by: String(c['Created by'] || ''), created_on: fmtD(c['Created on']), approved_by: String(c['Approved by'] || ''), approved_on: fmtD(c['Approved on']) };
   });
-  return { ok: true, clients: out };
+  const det = {};
+  KINDS.forEach(function (k) { tab_(m, DETAIL_TAB[k]).rows.forEach(function (r) { det[String(r['Report no.'])] = r; }); });
+  const hours = {};
+  tab_(m, HOUR_SHEET).rows.forEach(function (r) { hours[String(r['Report no.'])] = r; });
+  const reports = tab_(m, 'Reports').rows.filter(function (r) { return r['Report number'] && r['Client ID'] && r['Status'] !== 'Draft'; }).map(function (r) {
+    const no = String(r['Report number']), d = det[no] || {}, h = hours[no] || {};
+    const o = { no: no, client: String(r['Client ID']), type: String(r['Report type']), visit: fmtD(r['Visit date']), status: String(r['Status']),
+      by: String(r['Visited by'] || r['Prepared by'] || ''), pdf: String(r['PDF link'] || ''), word: String(r['Word link'] || ''), folder: String(r['Drive folder'] || '') };
+    const f = {};
+    if (o.type === 'S.A') { f.site_type = d['Site type']; f.served = d['People served/day']; f.plant = d['Recommended plant']; f.waste = d['Waste per day (kg)']; }
+    if (o.type === 'INST') { f.plant_no = d['Plant number']; f.size = d['Plant description']; f.installed = fmtD(d['Installation date']); f.unloaded = fmtD(d['Unloaded at site on']); }
+    if (o.type === 'P.I') { f.model = d['Plant model']; f.serial = d['Serial number']; f.installed = fmtD(d['Installed on']); f.commissioned = fmtD(d['Commissioned on']);
+      f.meter = String(h['Meter display'] || ''); }
+    Object.keys(f).forEach(function (k) { f[k] = String(f[k] === undefined || f[k] === null ? '' : f[k]); if (!f[k]) delete f[k]; });
+    o.fill = f;
+    return o;
+  });
+  return { ok: true, clients: clients, reports: reports, at: new Date().toISOString() };
 }
 
-/** Any signed-in user can add a client. It starts as Provisional until the master login approves it. */
+const CLIENT_FIELDS = { name: 'Client name', site: 'Site name', address: 'Address', city: 'City', contact: 'Contact person', designation: 'Designation',
+  mobile: 'Mobile', email: 'Email', size: 'CHUGG size', installed: 'Installed on', commissioned: 'Commissioned on', serial: 'Plant serial no.', notes: 'Notes' };
+/** Client fields from the app, cleaned. Only the keys present are returned (so an edit changes only what was sent). */
+function clientFields_(c) {
+  const out = {};
+  Object.keys(CLIENT_FIELDS).forEach(function (k) {
+    if (c[k] === undefined || c[k] === null) return;
+    let v = String(c[k]).trim();
+    if (k === 'mobile') v = mobile_(v);
+    else if (k === 'email') v = v.toLowerCase().slice(0, 120);
+    else if (k === 'address' || k === 'notes') v = v.replace(/\s*\n\s*/g, ', ').slice(0, 500);
+    else if (k === 'installed' || k === 'commissioned') { if (v && !date_(v)) throw new Error('Type dates as dd/mm/yyyy.'); }
+    else v = clean_(v, 120);
+    if (k === 'email' && v && !/^[^\s@,;<>]+@[^\s@,;<>]+\.[a-z]{2,}$/.test(v)) throw new Error('"' + v + '" is not an email address.');
+    out[CLIENT_FIELDS[k]] = v;
+  });
+  return out;
+}
+
+/** Adds a client. Employees make Provisional clients (and Bharath gets an email to approve them); the master
+ *  login (password sent) adds Active clients directly. Safe to repeat: the app sends a ref, and the same ref
+ *  always returns the same client ID, so a retry after a lost answer never makes a duplicate. */
 function opClientNew_(req) {
+  const admin = !!req.password;
+  if (admin) adminOk_(req);
   const c = req.client || {};
-  const name = clean_(c.name, 120);
-  if (!name) throw new Error('Type the client name.');
+  const fields = clientFields_(c);
+  if (!fields['Client name']) throw new Error('Type the client name.');
+  const ref = String(req.ref || '').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 64);
+  const made = withLock_(function () {
+    const props = PropertiesService.getScriptProperties();
+    if (ref && props.getProperty('CLIENT_REF:' + ref)) return { id: props.getProperty('CLIENT_REF:' + ref), again: true };
+    const m = master_();
+    const id = newClient_(m, fields, admin ? 'Bharath V' : (clean_(req.by, 60) || 'App'));
+    if (admin) setCells_(tab_(m, 'Clients'), clientRow_(tab_(m, 'Clients'), id)._row, { 'Status': 'Active', 'Approved by': 'Bharath V', 'Approved on': today_() });
+    if (ref) props.setProperty('CLIENT_REF:' + ref, id);
+    return { id: id, again: false, row: clientRow_(tab_(m, 'Clients'), id)._row };
+  });
+  if (!admin && !made.again) notifyAdmin_(made.id, made.row, fields, req.by, req.report_type);
+  return { ok: true, client_id: made.id, status: admin ? 'Active' : 'Provisional' };
+}
+
+/** Emails Bharath that a provisional client was added, with links to approve it. A mail failure never fails the request. */
+function notifyAdmin_(id, row, f, by, rtype) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const to = props.getProperty('ADMIN_EMAIL') || OWNER_EMAIL;
+    const m = master_();
+    const sheetLink = m.ss.getUrl() + '#gid=' + m.ss.getSheetByName('Clients').getSheetId() + '&range=A' + row;
+    const app = props.getProperty('APP_URL');
+    const appLink = app ? app.replace(/#.*$/, '') + '#/admin/clients/' + id : '';
+    const lines = [['Client ID', id], ['Client name', f['Client name']], ['Site', f['Site name']], ['Address', f['Address']], ['City', f['City']],
+      ['Contact', [f['Contact person'], f['Designation']].filter(String).join(', ')], ['Mobile', f['Mobile']], ['Email', f['Email']],
+      ['CHUGG size', f['CHUGG size']], ['Added by', clean_(by, 60)], ['For report', rtype || '']].filter(function (x) { return x[1]; });
+    const esc = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+    const text = 'A new client was added in the visit report app and needs your approval.\n\n' +
+      lines.map(function (x) { return x[0] + ': ' + x[1]; }).join('\n') +
+      '\n\n' + (appLink ? 'Approve, edit or merge it in the app: ' + appLink + '\n' : 'Approve, edit or merge it in the app: Master login, Clients.\n') +
+      'The row in the master register: ' + sheetLink + '\n';
+    const html = '<p>A new client was added in the visit report app and needs your approval.</p><table cellpadding="4" style="border-collapse:collapse">' +
+      lines.map(function (x) { return '<tr><td style="color:#555">' + esc(x[0]) + '</td><td><b>' + esc(x[1]) + '</b></td></tr>'; }).join('') + '</table>' +
+      (appLink ? '<p><a href="' + esc(appLink) + '">Approve, edit or merge it in the app</a></p>' : '<p>Approve, edit or merge it in the app: Master login, Clients.</p>') +
+      '<p><a href="' + esc(sheetLink) + '">Open the row in the master register</a></p>';
+    MailApp.sendEmail({ to: to, subject: 'New client to approve: ' + id + ' ' + f['Client name'], body: text, htmlBody: html, name: EMAIL_FROM_NAME });
+  } catch (e) { logError_('script', 'client_new email', '', id, 'Approval email not sent: ' + e.message, by); }
+}
+
+/** Master only: change any client's details. The Client ID and status are not changed here. */
+function opClientUpdate_(req) {
+  adminOk_(req);
+  const fields = clientFields_(req.client || {});
+  if (fields['Client name'] === '') throw new Error('The client name cannot be empty.');
   return withLock_(function () {
     const m = master_();
-    const id = newClient_(m, { 'Client name': name, 'Site name': clean_(c.site, 120), 'Address': String(c.address || '').trim().slice(0, 400),
-      'City': clean_(c.city, 60), 'Contact person': clean_(c.contact, 80), 'Designation': clean_(c.designation, 60),
-      'Mobile': mobile_(c.mobile), 'Email': String(c.email || '').trim().toLowerCase().slice(0, 120), 'CHUGG size': clean_(c.size, 30),
-      'Notes': String(c.notes || '').trim().slice(0, 500) }, clean_(req.by, 60) || 'App');
-    return { ok: true, client_id: id };
+    const t = tab_(m, 'Clients');
+    const c = clientRow_(t, req.client_id);
+    setCells_(t, c._row, fields);
+    return { ok: true };
   });
 }
 

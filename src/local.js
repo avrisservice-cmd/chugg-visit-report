@@ -168,7 +168,7 @@
     return {
       id: rec.id, status: rec.status, lead_status: rec.lead_status, version: rec.version, updated: rec.updated,
       updated_by: rec.updated_by, author: rec.author, customer: d.customer, report_no: d.report_no, visit_date: d.visit_date,
-      report_type: typeOf(rec), notice: rec.notice || null,
+      report_type: typeOf(rec), notice: rec.notice || null, client: rec.client || null,
       notice_wa: rec.notice_wa || (rec.notice && rec.notice.via === 'whatsapp' ? rec.notice : null),
       notice_email: rec.notice_email || (rec.notice && rec.notice.via === 'email' ? rec.notice : null),
       waste_kg: d.waste_kg, size: (rec.derived || {}).size || '', missing_count: (rec.derived || {}).missing_count || 0,
@@ -260,7 +260,7 @@
     const item = JSON.stringify({ data: rec.data, photos: rec.photos, status: rec.status, lead_status: rec.lead_status, notice: told });
     const row = await pyJson('cloud_row', [item]);
     const hour = await pyJson('hour_row', [item]);
-    const out = { row, hour, customer: rec.data.customer || '', number: rec.cloud.number, deleted: !!rec.deleted_at, status: rec.status, seq: rec.cloud.seq || 0, files: [] };
+    const out = { row, hour, client_id: rec.client && !isTemp(rec.client.id) ? rec.client.id : '', customer: rec.data.customer || '', number: rec.cloud.number, deleted: !!rec.deleted_at, status: rec.status, seq: rec.cloud.seq || 0, files: [] };
     if (!withFiles) return out;
     const pm = await photoMap(rec);
     const base = await py('safe_name', [dj]);
@@ -309,7 +309,7 @@
           if (cur.length) batches.push(cur);
           for (const items of batches) await cl.call('files', { number: b.number, items }, 120000);
         }
-        const reg = await cl.call('row', { number: b.number, row: b.row, hour: b.hour, void: b.deleted, generated: wantFiles }, 45000);
+        const reg = await cl.call('row', { number: b.number, row: b.row, hour: b.hour, void: b.deleted, generated: wantFiles, client_id: b.client_id || undefined }, 45000);
         return await enqueue(async () => {
           const r2 = await getRec(id);
           r2.cloud = { ...r2.cloud, sheet_url: reg.sheet_url, saved_at: nowIso(), error: '' };
@@ -462,6 +462,182 @@
   }
   const hasPending = async () => (await allRecs()).some((r) => r.cloud && r.cloud.pending && !(r.cloud.pending === 'full' && r.status !== 'sent'));
 
+  // ---------------------------------------------------------------- clients
+  // The client list (with every report's summary) is cached on the device, so search, prefill and Previous visits
+  // work offline. It is refreshed whenever the app is online. A client added while offline gets a temporary ID
+  // (NEW-xxxxxx) and waits in a queue; it is sent with a ref, so a retry never makes a duplicate, and the real
+  // AVC ID replaces the temporary one in every report on the device. Generate needs the real ID.
+  const CL_CACHE = 'clients.cache', CL_QUEUE = 'clients.queue';
+  const PLANT_SIZES = [75, 150, 225, 300, 375, 450, 525].map((n) => `CHUGG ${n}`);
+  const isTemp = (id) => /^NEW-/.test(String(id || ''));
+  const clientsCache = async () => (await getKv(CL_CACHE)) || { clients: [], reports: [], at: '' };
+  const clientQueue = async () => (await getKv(CL_QUEUE)) || [];
+  const fire = (name, detail) => setTimeout(() => { try { window.dispatchEvent(new CustomEvent(name, { detail })); } catch { /* old browser */ } }, 0);
+  let clRefresh = null;
+  function refreshClients() {
+    const cl = window.AvrisCloud;
+    if (!cl.enabled() || navigator.onLine === false) return Promise.resolve(null);
+    if (clRefresh) return clRefresh;
+    clRefresh = (async () => {
+      try {
+        await flushClientQueue(false);
+        const r = await cl.call('clients', {}, 45000);
+        const data = { clients: r.clients || [], reports: r.reports || [], at: r.at || nowIso() };
+        await putKv(CL_CACHE, data);
+        fire('avris-clients');
+        return data;
+      } finally { clRefresh = null; }
+    })();
+    return clRefresh;
+  }
+  // Sends queued provisional clients. inQueue: already inside the write queue (the Generate route).
+  async function flushClientQueue(inQueue) {
+    const cl = window.AvrisCloud;
+    const q = await clientQueue();
+    if (!q.length || !cl.enabled() || navigator.onLine === false) return;
+    for (const item of q) {
+      const r = await cl.call('client_new', { client: item.fields, ref: item.ref, by: item.by, report_type: item.report_type }, 45000);
+      const swap = async () => {
+        for (const rec of await allRecs()) {
+          if (rec.client && rec.client.id === item.temp) { rec.client = { ...rec.client, id: r.client_id, status: r.status || 'Provisional' }; logEvent(rec, item.by, 'client sent', r.client_id); await putRec(rec); }
+        }
+        const rest = (await clientQueue()).filter((x) => x.ref !== item.ref);
+        await putKv(CL_QUEUE, rest);
+        const cache = await clientsCache();
+        if (!cache.clients.some((c) => c.id === r.client_id)) cache.clients.push({ ...fromFields(item.fields), id: r.client_id, status: r.status || 'Provisional' });
+        await putKv(CL_CACHE, cache);
+      };
+      if (inQueue) await swap(); else await enqueue(swap);
+    }
+    fire('avris-clients');
+  }
+  const fromFields = (f) => ({ name: f.name || '', site: f.site || '', address: f.address || '', city: f.city || '', contact: f.contact || '',
+    designation: f.designation || '', mobile: f.mobile || '', email: f.email || '', size: f.size || '' });
+  const digits = (s) => String(s || '').replace(/\D/g, '');
+  const normTxt = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Every client the device knows: the cache, plus clients added here and not yet sent.
+  async function knownClients() {
+    const cache = await clientsCache();
+    const queued = (await clientQueue()).map((x) => ({ ...fromFields(x.fields), id: x.temp, status: 'Provisional', queued: true }));
+    return { cache, list: [...cache.clients, ...queued], queued: queued.length };
+  }
+  function clientName(c) { return [c.name, c.site].filter(Boolean).join(', '); }
+  /** A client by ID; a merged one resolves to the client it was merged into. */
+  function resolveClient(list, id) {
+    let c = list.find((x) => x.id === id);
+    for (let i = 0; c && c.merged_into && i < 10; i++) c = list.find((x) => x.id === c.merged_into) || c;
+    return c || null;
+  }
+  async function searchClients(q) {
+    const { cache, list, queued } = await knownClients();
+    const live = list.filter((c) => c.status !== 'Merged');
+    const t = normTxt(q), d = digits(q);
+    let hits;
+    if (!t) hits = live.filter((c) => c.status === 'Provisional').concat(live.filter((c) => c.status !== 'Provisional').slice(-15).reverse());
+    else {
+      const idq = /^(avc|new)?[- ]?\d+$/i.test(q.trim()) ? q.trim().toUpperCase().replace(/\s/g, '') : '';
+      const words = t.split(' ');
+      hits = live.filter((c) => {
+        if (idq && (c.id === idq || c.id.endsWith(idq.replace(/^(AVC|NEW)-?/, '').padStart(4, '0')) || c.id.replace('-', '') === idq)) return true;
+        if (d.length >= 4 && digits(c.mobile).includes(d)) return true;
+        const hay = normTxt([c.id, c.name, c.site, c.city, c.address, c.contact].join(' '));
+        return words.every((w) => hay.includes(w));
+      });
+      const score = (c) => (c.id === idq ? 0 : normTxt(c.name).startsWith(t) ? 1 : 2);
+      hits.sort((a, b) => score(a) - score(b) || clientName(a).localeCompare(clientName(b)));
+    }
+    return { clients: hits.slice(0, 40), at: cache.at, count: live.length, queued };
+  }
+  const dkey = (s) => { const x = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(s || '')); return x ? x[3] + x[2].padStart(2, '0') + x[1].padStart(2, '0') : ''; };
+  /** The client's reports: from the register (cache) and any on this device not in it yet. Newest first. */
+  async function clientVisits(id) {
+    const { cache, list } = await knownClients();
+    const ids = new Set([id, ...list.filter((c) => c.merged_into === id).map((c) => c.id)]);
+    const out = cache.reports.filter((r) => ids.has(r.client));
+    const known = new Set(out.map((r) => r.no));
+    for (const rec of await allRecs()) {
+      if (rec.deleted_at || !rec.client || !ids.has(rec.client.id)) continue;
+      const no = (rec.cloud && rec.cloud.number) || '';
+      if (no && known.has(no)) continue;
+      out.push({ no: no || 'Draft (no number yet)', client: rec.client.id, type: isInst(rec) ? 'INST' : isPost(rec) ? 'P.I' : 'S.A', visit: rec.data.visit_date,
+        status: rec.status === 'sent' ? 'Completed' : 'Draft', by: rec.data.prepared_by, local: rec.id, fill: {} });
+    }
+    out.sort((a, b) => dkey(b.visit).localeCompare(dkey(a.visit)) || String(b.no).localeCompare(String(a.no)));
+    return out;
+  }
+  /** Fields for a new report from the client and its earlier reports. Only empty fields are filled. */
+  function prefill(type, c, visits) {
+    const f = {};
+    const name = clientName(c);
+    if (name) f.customer = name;
+    if (c.address || c.city) f.address = [c.address, c.address && c.city && !normTxt(c.address).includes(normTxt(c.city)) ? c.city : (c.address ? '' : c.city)].filter(Boolean).join(', ');
+    if (c.contact || c.mobile || c.email) f.people = [{ name: c.contact || '', designation: c.designation || '', contact: digits(c.mobile).slice(-10), email: c.email || '' }];
+    const latest = (t) => visits.find((r) => r.type === t && r.status !== 'Void' && !r.local) || null;
+    const sa = latest('S.A'), ins = latest('INST'), pi = latest('P.I');
+    const g = (r, k) => (r && r.fill && r.fill[k]) || '';
+    const size = [c.size, g(ins, 'size'), g(pi, 'model'), g(sa, 'plant')].find((v) => PLANT_SIZES.includes(v));
+    if (type === POST_TYPE) {
+      if (size) f.plant_model = size;
+      const serial = c.serial || g(ins, 'plant_no') || g(pi, 'serial');
+      if (serial) f.serial_no = serial;
+      const inst = c.installed || g(ins, 'installed') || g(pi, 'installed');
+      if (inst) f.install_date = inst;
+      const comm = c.commissioned || g(pi, 'commissioned');
+      if (comm) f.commission_date = comm;
+      const meter = digits(g(pi, 'meter'));
+      if (meter.length === 7) { f.prev_reading = meter; f.prev_reading_date = pi.visit; }
+    } else if (type === INST_TYPE) {
+      if (size) f.plant_model = size;
+    } else if (sa) {
+      if (g(sa, 'site_type')) f.site_type = g(sa, 'site_type');
+      if (g(sa, 'served')) f.served = g(sa, 'served');
+    }
+    return f;
+  }
+  const blank = (v) => (Array.isArray(v) ? !v.some((p) => p && (p.name || p.contact || p.email)) : !String(v == null ? '' : v).trim());
+  /** Puts a client on a draft and fills its empty fields. Runs inside the write queue. */
+  async function attachClient(rec, id, who) {
+    const { list } = await knownClients();
+    const c = resolveClient(list, id);
+    if (!c) throw fail('That client is not in the list on this device. Refresh the client list and try again.', 404);
+    const visits = await clientVisits(c.id);
+    const fields = prefill(typeOf(rec), c, visits);
+    const done = [];
+    for (const [k, v] of Object.entries(fields)) {
+      if (!blank(rec.data[k]) && !(rec.data.examples || []).includes(k)) continue;
+      try { const r = await pyJson('apply_fields', [dataOf(rec), JSON.stringify({ [k]: v })]); rec.data = r.data; done.push(k); } catch { /* a value the form does not accept: leave it for the person */ }
+    }
+    rec.client = { id: c.id, status: c.status, name: clientName(c) };
+    logEvent(rec, who, 'client', `${c.id}${done.length ? ' (filled: ' + done.join(', ') + ')' : ''}`);
+    return done;
+  }
+  /** Adds a client from the field. Online: sent at once. Offline or no answer: queued with a temporary ID. Never blocks. */
+  async function newClient(body, who) {
+    const f = body && body.client ? body.client : {};
+    const fields = {};
+    for (const k of ['name', 'site', 'address', 'city', 'contact', 'designation', 'mobile', 'email', 'size']) fields[k] = String(f[k] || '').trim().slice(0, k === 'address' ? 400 : 120);
+    if (!fields.name) throw fail('Type the client name.', 400);
+    fields.mobile = digits(fields.mobile).slice(-10);
+    fields.email = fields.email.toLowerCase();
+    if (fields.email && !EMAIL_RE.test(fields.email)) throw fail(`"${fields.email}" is not an email address.`, 400);
+    const ref = uuid(), cl = window.AvrisCloud;
+    const report_type = String((body || {}).report_type || '');
+    if (cl.enabled() && navigator.onLine !== false) {
+      try {
+        const r = await cl.call('client_new', { client: fields, ref, by: who, report_type }, 25000);
+        await enqueue(async () => { const cache = await clientsCache(); cache.clients.push({ ...fields, id: r.client_id, status: r.status || 'Provisional' }); await putKv(CL_CACHE, cache); });
+        fire('avris-clients');
+        return { client: { ...fields, id: r.client_id, status: r.status || 'Provisional' }, sent: true };
+      } catch (e) {
+        if (!cl.isNetwork(e) && e.code !== 'HTTP' && e.code !== 'BADREPLY') throw fail(e.message, 400);   // a real refusal, such as a bad email
+      }
+    }
+    const temp = 'NEW-' + ref.slice(0, 6).toUpperCase();
+    await enqueue(async () => { const q = await clientQueue(); q.push({ ref, temp, fields, by: who, report_type, at: nowIso() }); await putKv(CL_QUEUE, q); });
+    fire('avris-clients');
+    return { client: { ...fields, id: temp, status: 'Provisional', queued: true }, sent: false };
+  }
+
   // ---------------------------------------------------------------- router
   async function route(method, path, body, who) {
     const url = new URL(path, 'http://local');
@@ -505,8 +681,27 @@
       const rec = { id: uuid(), status: 'draft', lead_status: 'New', version: 1, created: ts, updated: ts, updated_by: who, author: who,
         deleted_at: '', sent_at: '', data: made.data, photos: [], events: [], derived: {} };
       logEvent(rec, who, 'created', type);
+      if (body && body.client_id) { try { await attachClient(rec, String(body.client_id), who); } catch (e) { return E(e.message, e.status || 400); } }
       await touch(rec, who, { bump: false });
       return J({ report: await reportOut(rec) }, 201);
+    }
+
+    if (p === '/api/clients' && method === 'GET') return J(await searchClients(q.get('q') || ''));
+    if ((m = /^\/api\/clients\/((?:AVC|NEW)-[A-Z0-9]+)$/.exec(p)) && method === 'GET') {
+      const { list } = await knownClients();
+      const c = resolveClient(list, m[1]);
+      if (!c) return E('That client is not in the list on this device. Refresh the client list.', 404);
+      return J({ client: c, asked: m[1], visits: await clientVisits(c.id) });
+    }
+    if ((m = /^\/api\/reports\/([a-f0-9]+)\/client$/.exec(p)) && method === 'PUT') {
+      const rec = await getRec(m[1]);
+      if (!rec) return E('That report was not found.', 404);
+      const bad = needEditable(rec); if (bad) return bad;
+      let done;
+      try { done = await attachClient(rec, String((body || {}).client_id || ''), who); } catch (e) { return E(e.message, e.status || 400); }
+      await touch(rec, who);
+      if (rec.cloud && rec.cloud.number) { markPending(rec, 'row'); await putRec(rec); setTimeout(syncPending, 50); }
+      return J({ report: await reportOut(rec), filled: done });
     }
 
     if ((m = /^\/api\/reports\/([a-f0-9]+)$/.exec(p))) {
@@ -591,6 +786,13 @@
         if (tidied.changed.length) { rec.data = tidied.data; logEvent(rec, who, 'capitalisation tidied', tidied.changed.join(', ')); }
         const d = await pyJson('derive', [dataOf(rec), photosOf(rec)]);
         if (d.missing.length) return E('Some required details are still missing.', 400, { missing: d.missing });
+        if (!(rec.client && rec.client.id)) return E('Pick the client for this report first.', 409, { client: true });
+        if (window.AvrisCloud.enabled() && isTemp(rec.client.id)) {   // a client added offline: send it first to get its AVC ID
+          if (navigator.onLine === false) return E(OFFLINE, 503);
+          try { await flushClientQueue(true); } catch (e) { return E('The new client could not be sent: ' + e.message, 502); }
+          Object.assign(rec, { client: (await getRec(rec.id)).client });
+          if (isTemp(rec.client.id)) return E('The new client could not be sent yet. Try again in a moment.', 502);
+        }
         if (window.AvrisCloud.enabled()) {
           if (!(rec.cloud && rec.cloud.number)) {
             if (navigator.onLine === false) return E(OFFLINE, 503);
@@ -600,7 +802,7 @@
               try { pv = await window.AvrisCloud.protocol(); } catch (e) { return E(e.message, 502); }
               if (pv < 5) return E('The Google script needs its December 2026 update before installation reports can be numbered. Bharath V: update it from cloud/Code.gs (cloud/SETUP.md, step 8), then generate again.', 409);
             }
-            try { issued = await window.AvrisCloud.call('issue', { draft: rec.id, by: who, type: isInst(rec) ? 'inst' : isPost(rec) ? 'post' : 'pre' }, 25000); }
+            try { issued = await window.AvrisCloud.call('issue', { draft: rec.id, by: who, type: isInst(rec) ? 'inst' : isPost(rec) ? 'post' : 'pre', client_id: rec.client.id }, 25000); }
             catch (e) { return window.AvrisCloud.isNetwork(e) && navigator.onLine === false ? E(OFFLINE, 503) : E(e.message, 502); }
             if (isInst(rec) && String(issued.number).indexOf('Avris/CHUGG/I.R/') !== 0) return E('The Google script gave a number that is not an installation number. Update the script (cloud/SETUP.md, step 8).', 502);
             const res = await pyJson('apply_fields', [dataOf(rec), JSON.stringify({ report_no: issued.number })]);
@@ -766,6 +968,14 @@
       try { return J({ report: await reportOut(await emailReport(cs[1], body || {}, (who || 'Someone').trim() || 'Someone')) }); }
       catch (e) { return E(e && e.message ? e.message : 'Could not send the email.', (e && e.status) || 502); }
     }
+    if (path === '/api/clients' && String(method).toUpperCase() === 'POST') {
+      try { return J(await newClient(body || {}, (who || 'Someone').trim() || 'Someone'), 201); }
+      catch (e) { return E(e && e.message ? e.message : 'Could not add the client.', (e && e.status) || 502); }
+    }
+    if (path === '/api/clients/refresh' && String(method).toUpperCase() === 'POST') {
+      try { const r = await refreshClients(); return J({ refreshed: !!r, at: r ? r.at : '' }); }
+      catch (e) { return E(e && e.message ? e.message : 'Could not refresh the client list.', 502); }
+    }
     const run = async () => {
       try { return await route(method, path, body, who); }
       catch (e) { return E(e && e.message ? e.message : 'Something went wrong.', 500); }
@@ -776,5 +986,5 @@
     return mine;
   }
 
-  window.AvrisLocal = { request, warm: () => boot(), purgeTrash, inMemory: () => memory, syncPending, hasPending, isSyncing: () => syncing };
+  window.AvrisLocal = { request, warm: () => boot(), purgeTrash, inMemory: () => memory, syncPending, hasPending, isSyncing: () => syncing, refreshClients };
 })();

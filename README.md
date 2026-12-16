@@ -189,3 +189,7 @@ A section opens only when every section before it is complete; trying earlier sh
 ## Master register built around clients (16 December 2026, protocol 8)
 
 The three register spreadsheets are replaced by one, **AVRIS CHUGG Master Register**: Clients (IDs `AVC-0001` onwards, issued by the script under a lock, never reused; merged clients keep their ID and point to the survivor), Reports (one row per report, linked to its client), Client View, Staff, the per-type detail tabs, Hour metre readings, Numbers, Outbox, Errors and Feedback. The script writes every cell by its header name. The access key and master password are now script properties, not code. Set-up: `cloud/SETUP.md`, step 10. Tests: `node cloud/test/run.js` (made-up data only). The app itself is unchanged in this step.
+
+## Client step (16 December 2026, protocol 9)
+
+Every new report starts with **Which client?** (search by client ID, name or mobile, also offline), fills in what is known about the client and its earlier reports, and shows **Previous visits**. A client not in the list is added as Provisional on the spot and Bharath V is emailed to approve it. The master login has a **Clients** screen to approve, edit, merge and add clients. Code: `showClientPick`, `reportClientBox`, `showAdminClients` in `src/app.js`; the client cache, offline queue and prefill (`refreshClients`, `newClient`, `prefill`, `attachClient`) in `src/local.js`; `opClients_`, `opClientNew_`, `opClientUpdate_` in `cloud/Code.gs`. Set-up: `cloud/SETUP.md`, step 11.

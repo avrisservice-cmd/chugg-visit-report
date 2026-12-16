@@ -67,10 +67,10 @@ const generate = (w, type, d, row, extra = {}) => {
   return { number: iss.number, client: r.client_id };
 };
 
-test('ping reports protocol 8 and the master sheet', () => {
+test('ping reports protocol 9 and the master sheet', () => {
   const w = world();
   const p = w.ok('ping');
-  assert.strictEqual(p.protocol, 8);
+  assert.strictEqual(p.protocol, 9);
   assert.strictEqual(p.sheet_url, w.ss.getUrl());
   ['Client View', 'Staff', 'Outbox', 'Errors', 'Feedback', 'S.A details', 'INST details', 'P.I details', 'Hour metre readings'].forEach((n) => {
     if (n !== 'Client View') assert.ok(w.sheet(n), n + ' tab made');
@@ -159,7 +159,7 @@ test('a report given a client ID uses it; a merged ID resolves to the survivor',
   assert.strictEqual(cl.find((x) => x['Client ID'] === 'AVC-0001').Status, 'Merged');
   const g = generate(w, 'pre', draft(30), { Customer: 'Anything', 'Customer mobile': '1' }, { client_id: 'AVC-0003' });
   assert.strictEqual(g.client, 'AVC-0002');
-  assert.ok(!w.ok('clients').clients.some((c) => c.id === 'AVC-0001'), 'merged clients left out of the picker');
+  assert.strictEqual(w.ok('clients').clients.find((c) => c.id === 'AVC-0001').merged_into, 'AVC-0002', 'merged clients carry their pointer');
   assert.match(w.call('issue', { draft: draft(31), type: 'pre', client_id: 'AVC-9999' }).error, /no client AVC-9999/);
 });
 
@@ -244,6 +244,63 @@ test('admin list carries every report with its client ID', () => {
   const g = generate(w, 'post', draft(95), { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001' });
   const l = w.ok('admin_list', { password: PW });
   assert.strictEqual(l.rows.find((x) => x['Report no.'] === g.number)['Client ID'], 'AVC-0001');
+});
+
+test('a provisional client is made once per ref, and Bharath is emailed with the approval link', () => {
+  const w = world();
+  w.env._props.ADMIN_EMAIL = 'admin@example.com';
+  w.env._props.APP_URL = 'https://example.invalid/';
+  const body = { client: { name: 'TEST Offline Kitchen', site: 'Block B', mobile: '+91 94444 44444', email: 'Kitchen@Example.com' }, ref: 'ref-123', by: 'TEST Tech', report_type: 'Post-installation' };
+  const a = w.ok('client_new', body), b = w.ok('client_new', body);
+  assert.strictEqual(a.client_id, b.client_id);
+  assert.strictEqual(a.status, 'Provisional');
+  assert.strictEqual(w.sheet('Clients').objects().filter((c) => c['Client name'] === 'TEST Offline Kitchen').length, 1);
+  assert.strictEqual(w.env._mail.length, 1, 'one email, not two');
+  assert.strictEqual(w.env._mail[0].to, 'admin@example.com');
+  assert.match(w.env._mail[0].htmlBody, /#\/admin\/clients\/AVC-0004/);
+  assert.match(w.env._mail[0].body, /range=A5/);
+  const c = w.sheet('Clients').objects().find((x) => x['Client ID'] === a.client_id);
+  assert.strictEqual(c.Mobile, '9444444444');
+  assert.strictEqual(c.Email, 'kitchen@example.com');
+  assert.match(w.call('client_new', { client: { name: 'TEST Bad', email: 'nope' } }).error, /not an email/);
+});
+
+test('the master login adds Active clients and edits; employees cannot edit', () => {
+  const w = world();
+  const a = w.ok('client_new', { client: { name: 'TEST Direct Add', installed: '05/11/2024' }, password: PW });
+  assert.strictEqual(a.status, 'Active');
+  assert.strictEqual(w.env._mail.length, 0, 'no approval email for the master');
+  const c = w.sheet('Clients').objects().find((x) => x['Client ID'] === a.client_id);
+  assert.strictEqual(c['Approved by'], 'Bharath V');
+  assert.ok(c['Installed on'] instanceof Date || typeof c['Installed on'] === 'object', 'installed on stored as a date');
+  assert.match(w.call('client_update', { client_id: 'AVC-0001', client: { name: 'Hacked' } }).error, /master password/);
+  w.ok('client_update', { password: PW, client_id: 'AVC-0001', client: { city: 'Coimbatore', mobile: '9000000009' } });
+  const e = w.sheet('Clients').objects().find((x) => x['Client ID'] === 'AVC-0001');
+  assert.strictEqual(e.City, 'Coimbatore');
+  assert.strictEqual(e['Client name'], 'TEST Alpha School', 'fields not sent stay as they were');
+  assert.match(w.call('client_update', { password: PW, client_id: 'AVC-0001', client: { name: '' } }).error, /cannot be empty/);
+  assert.match(w.call('client_new', { client: { name: 'TEST X' }, password: 'wrong' }).error, /Wrong master password/);
+});
+
+test('the client list carries reports and the fields to pre-fill from', () => {
+  const w = world();
+  const iss = w.ok('issue', { draft: draft(200), type: 'inst', client_id: 'AVC-0002' });
+  w.ok('begin', { number: iss.number, customer: 'TEST Beta Hotel' });
+  w.ok('row', { number: iss.number, client_id: 'AVC-0002', generated: true,
+    row: { Customer: 'TEST Beta Hotel', 'Visit date': '01/12/2026', 'Plant number': 'TEST-C-75-01', 'Plant description': 'CHUGG 75', 'Installation date': '01/12/2026' } });
+  const p = w.ok('issue', { draft: draft(201), type: 'post', client_id: 'AVC-0002' });
+  w.ok('begin', { number: p.number, customer: 'TEST Beta Hotel' });
+  w.ok('row', { number: p.number, client_id: 'AVC-0002', generated: true, row: { Customer: 'TEST Beta Hotel', 'Visit date': '10/12/2026' },
+    hour: { 'Meter display': '00012:30' } });
+  w.ok('issue', { draft: draft(202), type: 'pre', client_id: 'AVC-0002' });   // a draft: left out of the list
+  const l = w.ok('clients');
+  assert.ok(l.clients.length >= 3 && l.at);
+  const mine = l.reports.filter((r) => r.client === 'AVC-0002');
+  assert.deepStrictEqual(mine.map((r) => r.type).sort(), ['INST', 'P.I']);
+  const inst = mine.find((r) => r.type === 'INST');
+  assert.deepStrictEqual(inst.fill, { plant_no: 'TEST-C-75-01', size: 'CHUGG 75', installed: '01/12/2026' });
+  assert.strictEqual(inst.visit, '01/12/2026');
+  assert.strictEqual(mine.find((r) => r.type === 'P.I').fill.meter, '00012:30');
 });
 
 console.log(`\n${passed} tests passed`);

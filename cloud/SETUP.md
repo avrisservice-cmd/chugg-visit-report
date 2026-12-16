@@ -156,3 +156,26 @@ What changes:
 - The app retries on its own: requests that are safe to repeat are tried up to four times, reports not yet in Drive
   are retried every minute while the app is open, when it comes back on screen and when the internet returns.
   Emails are never repeated automatically, so nobody gets one twice.
+
+## 11. Client step in the app (December 2026, protocol 9)
+
+1. Script properties (Project Settings, Script Properties), once:
+   - `ADMIN_EMAIL`: where "New client to approve" emails go (Bharath V). Without it they go to avrisservice@gmail.com.
+   - `APP_URL`: the app's web address (the Netlify link). The approval email then links straight to the client in the app.
+2. Paste the new `cloud/Code.gs`, Save, then **Deploy, Manage deployments**, the pencil, **New version**, **Deploy**.
+3. Publish the app (merge the branch so Netlify rebuilds). The app needs script version 9 for the client step.
+
+What changes:
+- Every new report starts with **Which client?**: type the client ID, name or mobile number and tap the client. The
+  report starts with the client's details, contact and CHUGG size filled in; a post-installation report also gets the
+  plant serial number, installation and commissioning dates and the last hour metre reading from earlier reports.
+  **Previous visits** lists the client's S.A, INST and P.I reports with dates and links.
+- Not in the list? **Add a new client**: it is saved as Provisional and the report carries on at once. Without internet
+  it waits on the phone (shown as NEW-xxxxxx) and is sent when the phone is back online; Generate sends it first.
+  Bharath V gets an email with the details and a link to approve it.
+- Every report carries its Client ID to the register. A draft without a client must have one picked before Generate.
+- Master login, **Clients**: approve, edit or merge clients, and add clients directly (Active at once). Only the
+  master login can do this; the script checks the password for every change.
+- The client list is kept on the phone, so search works offline. It refreshes when the app opens, when the internet
+  returns and every 15 minutes.
+- Browser test with the fake script and made-up data: `python3 build.py && python3 cloud/test/browser_clients.py`.

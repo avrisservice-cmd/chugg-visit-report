@@ -855,6 +855,8 @@
   // Who can do what. Shown on both profiles so the split is the same everywhere.
   const ACCESS_EMP = [
     ['Start any of the three reports', 'Pre-installation, Installation and Post-installation.'],
+    ['Find and pick the client', 'By client ID, name or mobile, also offline. Known details are filled in.'],
+    ['Add a provisional client', 'When the client is not in the list. Bharath V approves it later.'],
     ['Fill in, preview and generate', 'Generate issues the report number and saves it to Google Drive.'],
     ['Send the report', 'WhatsApp and email to the customer, with the AVRIS service address in Cc.'],
     ['Download files', 'PDF, Word, CSV or all files, from the report preview.'],
@@ -863,6 +865,7 @@
   ];
   const ACCESS_MASTER = [
     ['Reopen or delete a completed report', 'Employees cannot change a report once it is generated.'],
+    ['Approve, edit and merge clients', 'And add clients directly. Master tools, Clients.'],
     ['Allow or block test data for employees', 'Employees then see, or lose, the Test data switch and the Fill buttons.'],
     ['The register and Drive folder', 'Every report in the spreadsheet, with PDF and folder links.'],
     ['Extra report email addresses', 'Added to Sent to on reports sent from the master device.'],
@@ -1039,6 +1042,9 @@
         group('ACCESS AT A GLANCE', h('div', { class: 'acgrid' },
           h('div', null, h('span', { class: 'tl' }, 'EMPLOYEES AND YOU'), accessList(ACCESS_EMP, 'yes')),
           h('div', null, h('span', { class: 'tl' }, 'ONLY YOU (MASTER)'), accessList(ACCESS_MASTER, 'no')))),
+        group('CLIENTS', h('div', { class: 'stack' },
+          h('p', { class: 'hint', style: 'margin:0' }, 'Approve, edit or merge the clients employees add in the field, and add new clients yourself.'),
+          btn('Open clients', 'primary', () => { location.hash = '#/admin/clients'; }, { small: true }))),
         group('TEST DATA', testGroup()),
         group('INSTALLER NAMES (INSTALLATION REPORT)', namesGroup()),
         group('ALL REPORTS IN THE REGISTER (SPREADSHEET)', registerGroup()),
@@ -1140,12 +1146,250 @@
         h('span', { class: 'sc-t' }, h('small', null, when.toUpperCase()), h('b', null, name), h('span', null, what)),
         h('span', { class: 'sc-go', 'aria-hidden': 'true' }, '+')))));
   }
-  async function createReport(type) {
+  // A new report starts with the client step: search the client list, pick one (or add a provisional client).
+  const typeKey = (t) => (t === INST ? 'inst' : t === POST ? 'post' : 'pre');
+  const TYPE_OF_KEY = { pre: 'Pre-installation', inst: INST, post: POST };
+  function createReport(type) { location.hash = '#/client/new/' + typeKey(type); }
+  async function startWithClient(type, clientId) {
     if (S.creating) return;
     S.creating = true;
-    try { const { report } = await api('POST', '/api/reports', { report_type: type }); location.hash = `#/r/${report.id}/1`; }
+    try { const { report } = await api('POST', '/api/reports', { report_type: type, client_id: clientId }); location.hash = `#/r/${report.id}/1`; }
     catch (e) { toast(e.message, 'err'); }
     finally { S.creating = false; }
+  }
+
+  // ---------------------------------------------------------------- clients
+  const RTYPE_LABEL = { 'S.A': 'Pre-installation (S.A)', INST: 'Installation (INST)', 'P.I': 'Post-installation (P.I)' };
+  const cName = (c) => [c.name, c.site].filter(Boolean).join(', ') || c.name || '';
+  const statusBadge = (c) => (c.status && c.status !== 'Active' ? h('span', { class: 'cl-badge' + (c.status === 'Merged' ? ' merged' : '') }, c.queued ? 'NEW · NOT SENT YET' : c.status.toUpperCase()) : null);
+  function clientCard(c, extra) {
+    const line = (...bits) => { const t = bits.filter(Boolean).join(' · '); return t ? h('div', { class: 'cl-line' }, t) : null; };
+    return h('div', { class: 'cl-card' },
+      h('div', { class: 'row between', style: 'gap:8px' }, h('span', { class: 'cl-id' }, c.id), statusBadge(c)),
+      h('b', { class: 'cl-name' }, cName(c)),
+      line(c.address, c.address && c.city && !String(c.address).toLowerCase().includes(String(c.city).toLowerCase()) ? c.city : (c.address ? '' : c.city)),
+      line([c.contact, c.designation].filter(Boolean).join(', '), c.mobile, c.email),
+      line(c.size, c.serial ? 'Serial ' + c.serial : '', c.installed ? 'Installed ' + fmtDate(c.installed) : ''),
+      extra || null);
+  }
+  function visitsPanel(visits, open = true) {
+    const a = (href, t) => (href ? h('a', { href, target: '_blank', rel: 'noopener' }, t) : null);
+    const body = !visits.length ? h('p', { class: 'hint', style: 'margin:0' }, 'No earlier visits for this client.')
+      : h('div', { class: 'stack', style: 'gap:10px' }, ['S.A', 'INST', 'P.I'].map((t) => {
+        const list = visits.filter((v) => v.type === t);
+        if (!list.length) return null;
+        return h('div', null, h('span', { class: 'tl' }, RTYPE_LABEL[t].toUpperCase() + ` · ${list.length}`),
+          h('ul', { class: 'cl-visits' }, list.map((v) => h('li', { class: v.status === 'Void' ? 'void' : '' },
+            h('span', { class: 'cl-date' }, fmtDate(v.visit)),
+            h('span', { class: 'cl-no' }, v.no, v.status !== 'Completed' ? ` (${v.status})` : '', v.local ? ' · on this device' : ''),
+            h('span', { class: 'cl-by' }, v.by || ''),
+            h('span', { class: 'cl-links' }, a(v.pdf, 'PDF'), ' ', a(v.word, 'Word'), ' ', a(v.folder, 'Folder'),
+              v.local ? h('a', { href: v.status === 'Completed' ? '#/lead/' + v.local : `#/r/${v.local}/1` }, 'Open') : null)))));
+      }));
+    return h('details', { class: 'cl-prev', open: open || null }, h('summary', null, `Previous visits (${visits.length})`), body);
+  }
+  /** The client of the open report, with Previous visits. Shown on step 1 and on a completed report. */
+  function reportClientBox(editable) {
+    const box = h('div', { class: 'stack', style: 'gap:8px' });
+    const c = R.client;
+    if (!c || !c.id) {
+      box.append(...[h('div', { class: 'notice warn', style: 'margin:0' }, 'This report has no client yet. Pick the client before you generate it.'),
+        editable ? btn('Pick the client', 'primary', () => { location.hash = '#/client/r/' + R.id; }, { small: true }) : null].filter(Boolean));
+      return group('CLIENT', box);
+    }
+    const change = editable ? h('button', { type: 'button', class: 'chip tiny', onclick: () => { location.hash = '#/client/r/' + R.id; } }, 'Change client') : null;
+    box.append(clientCard({ id: c.id, status: c.status, name: c.name }, change));
+    const more = h('div');
+    box.append(more);
+    api('GET', `/api/clients/${encodeURIComponent(c.id)}`).then((r) => {
+      if (!R || !R.client || R.client.id !== c.id) return;
+      box.firstChild.replaceWith(clientCard(r.client, change));
+      more.replaceChildren(visitsPanel(r.visits.filter((v) => v.local !== R.id && v.no !== (R.cloud && R.cloud.number)), false));
+    }).catch(() => { more.replaceChildren(h('p', { class: 'hint', style: 'margin:0' }, 'Client details are not on this device yet. They appear once the client list is refreshed online.')); });
+    return group('CLIENT', box);
+  }
+  const CLIENT_FORM = [['name', 'CLIENT NAME *', 'Company, school or institution'], ['site', 'SITE NAME', 'Branch, campus or area, if it has several'],
+    ['address', 'ADDRESS', '', true], ['city', 'CITY', ''], ['contact', 'CONTACT PERSON', ''], ['designation', 'DESIGNATION', ''],
+    ['mobile', 'MOBILE', '10 digits', false, 'tel'], ['email', 'EMAIL', '', false, 'email'], ['size', 'CHUGG SIZE', 'For example CHUGG 75']];
+  const CLIENT_FORM_ADMIN = [...CLIENT_FORM, ['installed', 'INSTALLED ON', 'dd/mm/yyyy'], ['commissioned', 'COMMISSIONED ON', 'dd/mm/yyyy'],
+    ['serial', 'PLANT SERIAL NO.', ''], ['notes', 'NOTES', '', true]];
+  function clientForm(spec, c = {}) {
+    const vals = {};
+    const els = spec.map(([k, label, ph, multi, type]) => {
+      vals[k] = c[k] || '';
+      return fieldEl(label, { ph, multi, type, inputmode: type === 'tel' ? 'tel' : null, cap: k === 'email' ? 'lower' : multi ? null : 'words', max: multi ? 500 : 120,
+        get: () => vals[k], set: (v) => { vals[k] = v; } }).el;
+    });
+    return { el: h('div', { class: 'stack', style: 'gap:10px' }, els), vals };
+  }
+  async function addClientDialog(type) {
+    const f = clientForm(CLIENT_FORM);
+    for (;;) {
+      const go = await modal({ title: 'Add a new client', wide: true,
+        body: h('div', { class: 'stack' }, h('p', { class: 'hint', style: 'margin:0' }, 'The client is saved as Provisional and you can carry on with the report straight away. Bharath V gets an email to approve it. Without internet it is kept on this phone and sent later.'), f.el),
+        actions: [{ label: 'Cancel', value: false }, { label: 'Add and use this client', kind: 'primary', value: true }] });
+      if (!go) return null;
+      if (!f.vals.name.trim()) { toast('Type the client name.', 'err'); continue; }
+      if (f.vals.mobile && f.vals.mobile.replace(/\D/g, '').length < 10) { toast('The mobile number needs 10 digits.', 'err'); continue; }
+      try {
+        const r = await api('POST', '/api/clients', { client: f.vals, report_type: type });
+        toast(r.sent ? `Added ${r.client.id}. Bharath V will approve it.` : 'Added on this phone. It is sent when you are back online.', 'ok');
+        return r.client;
+      } catch (e) { toast(e.message, 'err'); }
+    }
+  }
+  async function showClientPick({ type, rid }) {
+    const nav = S.nav;
+    if (rid) {
+      if (!(await ensureReport(rid)) || nav !== S.nav) return;
+      if (!R.can_edit) { location.replace('#/lead/' + rid); return; }
+      type = R.report_type;
+    }
+    S.screen = 'client';
+    let sel = null, results = [];
+    const search = h('input', { type: 'search', class: 'cl-search', placeholder: 'Client ID, name or mobile number', 'aria-label': 'Search clients', autocomplete: 'off' });
+    const status = h('p', { class: 'hint', style: 'margin:0' });
+    const list = h('div', { class: 'cl-list', role: 'list' });
+    const chosen = h('div', { class: 'stack' });
+    const addBtn = btn('+ Add a new client', '', async () => { const c = await addClientDialog(type); if (c) await pick(c.id); }, { small: true });
+    const finder = h('div', { class: 'stack' }, search, status, list, h('div', { class: 'stack', style: 'gap:6px' },
+      h('p', { class: 'hint', style: 'margin:0' }, 'Not in the list? Add the client. The report is not held up.'), addBtn));
+    const startBtn = btn(rid ? 'Use this client' : 'Start the report', 'primary', async () => {
+      if (!sel) { toast('Pick a client first.', 'err'); return; }
+      if (rid) {
+        try { const r = await api('PUT', `/api/reports/${rid}/client`, { client_id: sel.id }); R = r.report; toast(r.filled && r.filled.length ? 'Client set. Known details filled in.' : 'Client set.', 'ok'); location.hash = `#/r/${rid}/1`; }
+        catch (e) { toast(e.message, 'err'); }
+      } else startWithClient(type, sel.id);
+    }, { disabled: true });
+    const paintList = () => {
+      list.replaceChildren(...(results.length ? results.map((c) => h('button', { type: 'button', role: 'listitem', class: 'cl-item', onclick: () => pick(c.id) },
+        h('span', { class: 'cl-id' }, c.id), h('span', { class: 'cl-main' }, h('b', null, cName(c)), h('small', null, [c.city, c.contact, c.mobile].filter(Boolean).join(' · '))), statusBadge(c)))
+        : [h('p', { class: 'empty', style: 'margin:0' }, search.value.trim() ? 'No client matches. Check the spelling, try the mobile number, or add a new client below.' : 'No clients on this phone yet. Connect to the internet once to load the list, or add a new client below.')]));
+    };
+    const run = async () => {
+      try {
+        const r = await api('GET', `/api/clients?q=${encodeURIComponent(search.value.trim())}`);
+        results = r.clients;
+        status.textContent = `${r.count} clients on this phone` + (r.at ? ` · list updated ${ago(r.at)}` : ' · list not loaded yet') + (navigator.onLine === false ? ' · offline' : '') + (r.queued ? ` · ${r.queued} new client(s) waiting to be sent` : '');
+        if (!search.value.trim() && results.length) status.textContent += ' · showing provisional and recently added';
+        paintList();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+    async function pick(id) {
+      try {
+        const r = await api('GET', `/api/clients/${encodeURIComponent(id)}`);
+        sel = r.client;
+        chosen.replaceChildren(...[
+          r.asked !== r.client.id ? h('div', { class: 'notice', style: 'margin:0' }, `${r.asked} was merged into ${r.client.id}. This report goes to ${r.client.id}.`) : null,
+          clientCard(sel, h('button', { type: 'button', class: 'chip tiny', onclick: () => { sel = null; startBtn.disabled = true; chosen.replaceChildren(); finder.hidden = false; search.focus(); } }, 'Pick another')),
+          visitsPanel(r.visits, true),
+          h('p', { class: 'hint', style: 'margin:0' }, 'The report starts with the client details' + (type === POST ? ', the plant details and the last hour metre reading' : type === INST ? ' and the CHUGG size' : '') + ' filled in where they are known. Check them on the way.')].filter(Boolean));
+        finder.hidden = true; startBtn.disabled = false;
+        window.scrollTo(0, 0);
+      } catch (e) { toast(e.message, 'err'); }
+    }
+    let t;
+    search.addEventListener('input', () => { clearTimeout(t); t = setTimeout(run, 150); });
+    screen({
+      header: [tag([typeShort(type), true], ['Client', false]),
+        ...title(rid ? 'Pick the client' : 'Which client?', 'Type the client ID (AVC-0041), the name or the mobile number, then tap the client.')],
+      body: h('div', { class: 'stack' }, chosen, finder),
+      footer: [btn(rid ? 'Back' : 'Home', '', rid ? () => { location.hash = `#/r/${rid}/1`; } : goHome, { fixed: true, w: 84 }), startBtn],
+      size: 'full',
+    });
+    if (rid && R.client && R.client.id) status.textContent = `Now: ${R.client.id} ${R.client.name || ''}`;
+    await run();
+    setTimeout(() => search.focus(), 60);
+    const onRefresh = () => { if (S.screen === 'client' && !sel) run(); };
+    window.addEventListener('avris-clients', onRefresh);
+    const stop = () => { window.removeEventListener('avris-clients', onRefresh); window.removeEventListener('hashchange', stop); };
+    window.addEventListener('hashchange', stop);
+    api('POST', '/api/clients/refresh').catch(() => {});
+  }
+
+  // Master login: the Clients screen. Approve, edit or merge clients, and add clients directly (Active at once).
+  async function showAdminClients(focusId) {
+    if (!isAdmin()) { location.replace('#/'); return; }
+    S.screen = 'adminclients';
+    let all = null, filter = 'Provisional', q = '';
+    const chips = h('div', { class: 'chips small' });
+    const search = h('input', { type: 'search', class: 'cl-search', placeholder: 'Search ID, name, city or mobile', 'aria-label': 'Search clients' });
+    const table = h('div', { class: 'cl-list' });
+    const FILTERS = ['Provisional', 'Active', 'Merged', 'All'];
+    const paint = () => {
+      if (!all) { table.replaceChildren(h('p', { class: 'empty spin' }, 'Loading clients…')); return; }
+      chips.replaceChildren(...FILTERS.map((k) => h('button', { type: 'button', class: 'chip' + (filter === k ? ' on' : ''), onclick: () => { filter = k; paint(); } },
+        `${k} (${k === 'All' ? all.length : all.filter((c) => c.status === k).length})`)));
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean), d = q.replace(/\D/g, '');
+      const list = all.filter((c) => (filter === 'All' || c.status === filter) && (!words.length
+        || (d.length >= 4 && String(c.mobile).includes(d)) || words.every((w) => [c.id, c.name, c.site, c.city, c.contact, c.mobile].join(' ').toLowerCase().includes(w))));
+      table.replaceChildren(...(list.length ? list.map((c) => h('button', { type: 'button', class: 'cl-item', onclick: () => edit(c) },
+        h('span', { class: 'cl-id' }, c.id), h('span', { class: 'cl-main' }, h('b', null, cName(c)),
+          h('small', null, c.status === 'Merged' ? 'Merged into ' + c.merged_into : [c.city, c.contact, c.mobile, c.created_by ? 'added by ' + c.created_by + (c.created_on ? ' on ' + fmtDate(c.created_on) : '') : ''].filter(Boolean).join(' · '))),
+        statusBadge(c))) : [h('p', { class: 'empty', style: 'margin:0' }, filter === 'Provisional' ? 'No clients waiting for approval.' : 'No clients match.')]));
+    };
+    const load = async () => {
+      try { const r = await adminCall('clients'); all = r.clients.sort((a, b) => b.id.localeCompare(a.id)); paint(); window.AvrisLocal.refreshClients().catch(() => {}); }
+      catch (e) { table.replaceChildren(h('div', { class: 'notice warn', style: 'margin:0' }, e.message)); }
+    };
+    async function edit(c) {
+      const isNew = !c;
+      c = c || {};
+      const f = clientForm(CLIENT_FORM_ADMIN, c);
+      for (;;) {
+        const acts = [{ label: 'Close', value: false }];
+        if (!isNew && c.status !== 'Merged') acts.push({ label: 'Merge into…', value: 'merge' });
+        if (!isNew && c.status === 'Provisional') acts.push({ label: 'Save and approve', kind: 'primary', value: 'approve' });
+        if (c.status !== 'Merged') acts.push({ label: isNew ? 'Add client' : 'Save changes', kind: c.status === 'Provisional' ? '' : 'primary', value: 'save' });
+        const v = await modal({ title: isNew ? 'Add a client' : `${c.id} · ${c.status}`, wide: true,
+          body: h('div', { class: 'stack' }, isNew ? h('p', { class: 'hint', style: 'margin:0' }, 'Added by the master login, the client is Active at once.')
+            : h('p', { class: 'hint', style: 'margin:0' }, [c.created_by ? `Added by ${c.created_by}${c.created_on ? ' on ' + fmtDate(c.created_on) : ''}.` : '', c.approved_by ? ` Approved by ${c.approved_by}${c.approved_on ? ' on ' + fmtDate(c.approved_on) : ''}.` : '', c.status === 'Merged' ? ` Merged into ${c.merged_into}.` : ''].join('')),
+            f.el), actions: acts });
+        if (!v) return;
+        try {
+          if (v === 'merge') {
+            const into = await mergeTarget(c);
+            if (!into) continue;
+            if (!(await ask(`Merge ${c.id} into ${into}?`, `${c.id} keeps its ID, gets the status Merged and points to ${into}. Its reports count towards ${into}. This cannot be undone from the app.`, 'Merge', 'danger'))) continue;
+            await adminCall('client_merge', { from: c.id, into });
+            toast(`${c.id} merged into ${into}`, 'ok');
+          } else {
+            if (!f.vals.name.trim()) { toast('Type the client name.', 'err'); continue; }
+            if (isNew) { const r = await adminCall('client_new', { client: f.vals }); toast(`Added ${r.client_id}`, 'ok'); }
+            else {
+              await adminCall('client_update', { client_id: c.id, client: f.vals });
+              if (v === 'approve') await adminCall('client_approve', { client_id: c.id });
+              toast(v === 'approve' ? `${c.id} approved` : 'Saved', 'ok');
+            }
+          }
+          await load();
+          return;
+        } catch (e) { toast(e.message, 'err'); }
+      }
+    }
+    async function mergeTarget(c) {
+      const opts = all.filter((x) => x.id !== c.id && x.status !== 'Merged');
+      const inp = h('input', { type: 'text', list: 'cl-ids', placeholder: 'AVC-0041', autocomplete: 'off', style: 'width:100%' });
+      const dl = h('datalist', { id: 'cl-ids' }, opts.map((x) => h('option', { value: x.id }, cName(x))));
+      const ok = await modal({ title: `Merge ${c.id} into which client?`, body: h('div', { class: 'stack' }, h('p', { class: 'hint', style: 'margin:0' }, 'Type or pick the client that stays.'), h('div', { class: 'field' }, h('div', { class: 'box' }, inp)), dl),
+        actions: [{ label: 'Cancel', value: false }, { label: 'Next', kind: 'primary', value: true }] });
+      if (!ok) return '';
+      const id = inp.value.trim().toUpperCase();
+      if (!opts.some((x) => x.id === id)) { toast(`${id || 'That'} is not a client you can merge into.`, 'err'); return ''; }
+      return id;
+    }
+    search.addEventListener('input', () => { q = search.value.trim(); paint(); });
+    screen({
+      header: [h('div', { class: 'row between' }, tag(['Master login', true], ['Clients', false])),
+        ...title('Clients', 'Approve, edit or merge clients, and add new ones. Employees can only search, pick and add provisional clients.')],
+      body: h('div', { class: 'stack' }, h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px' }, btn('+ Add a client', 'primary', () => edit(null), { small: true }), btn('Refresh', '', () => { all = null; paint(); load(); }, { small: true })),
+        chips, search, table),
+      footer: [btn('Master tools', '', () => { location.hash = '#/admin'; }, { fixed: true, w: 140 }), btn('Home', 'primary', goHome)],
+      size: 'full',
+    });
+    paint();
+    await load();
+    if (focusId && all) { const c = all.find((x) => x.id === focusId); if (c) { filter = c.status === 'Merged' ? 'Merged' : c.status; paint(); edit(c); } }
   }
   // Older entry points (profile, empty list): go to Home, where the three cards are
   function newReport() {
@@ -1532,7 +1776,7 @@
       h('div', { id: 'presence', class: 'presence' }),
     ];
     S.onExamples = null;
-    const body = h('div', { class: 'stack' }, testBar(key), exampleBar(key), STEP_FN()[key]());
+    const body = h('div', { class: 'stack' }, n === 0 ? reportClientBox(true) : null, testBar(key), exampleBar(key), STEP_FN()[key]());
     fieldRegs.set('examples', { el: document.createElement('i'), sync() { fieldRegs.forEach((reg) => { if (reg.paintEx) reg.paintEx(); }); if (S.onExamples) S.onExamples(); } });
     const footer = [btn('Home', '', goHome, { fixed: true, w: 84 })];
     if (n) footer.push(btn('Back', '', () => goStep(n - 1), { fixed: true, w: 84 }));
@@ -2785,6 +3029,7 @@
       if (e.data && e.data.missing) { R.missing = e.data.missing; renderStep(true); }
       toast(e.message, 'err');
       if (e.data && e.data.preview) location.hash = `#/r/${R.id}/preview`;
+      else if (e.data && e.data.client) location.hash = '#/client/r/' + R.id;
       else { const sb = $('footer .btn.send'); if (sb) sb.replaceWith(sendButton()); }
     }
   }
@@ -2958,6 +3203,7 @@
       body: h('div', { class: 'lead-grid' },
         h('div', { class: 'lg-main' },
           ord(2, reportOverview()),
+          ord(5, reportClientBox(false)),
           ord(7, group('ALL DETAILS', sumRows(R.lead_rows))),
           ord(8, group('HISTORY', hist))),
         h('div', { class: 'lg-side' },
@@ -3120,12 +3366,18 @@
     if ((m = /^\/lead\/([a-f0-9]+)$/.exec(hash))) return openLead(m[1]);
     if (hash === '/me') return showMe();
     if (hash === '/admin') return showAdmin();
+    if ((m = /^\/client\/new\/(pre|inst|post)$/.exec(hash))) return showClientPick({ type: TYPE_OF_KEY[m[1]] });
+    if ((m = /^\/client\/r\/([a-f0-9]+)$/.exec(hash))) return showClientPick({ rid: m[1] });
+    if ((m = /^\/admin\/clients(?:\/((?:AVC)-\d+))?$/.exec(hash))) return showAdminClients(m[1] || '');
     return showHome();
   }
 
   window.addEventListener('hashchange', route);
   window.addEventListener('avris-memory', () => toast('This window cannot keep reports for later. Download your files before you close it, or open the file in Chrome or Edge.', 'err'));
-  window.addEventListener('online', () => { flush().catch(() => {}); flushOutboxes(); window.AvrisLocal.syncPending(); });
+  window.addEventListener('online', () => { flush().catch(() => {}); flushOutboxes(); window.AvrisLocal.syncPending(); window.AvrisLocal.refreshClients().catch(() => {}); });
+  // The client list on this phone is refreshed at start, when the internet returns and every 15 minutes while open.
+  setTimeout(() => window.AvrisLocal.refreshClients().catch(() => {}), 4000);
+  setInterval(() => { if (!document.hidden) window.AvrisLocal.refreshClients().catch(() => {}); }, 15 * 60000);
   document.addEventListener('visibilitychange', () => { if (document.hidden) flush(true).catch(() => {}); else { pollTick(); window.AvrisLocal.syncPending(); } });
   // When a background sync finishes, refresh the open report so its Drive status is current.
   window.addEventListener('avris-synced', async (e) => {
