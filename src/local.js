@@ -173,7 +173,7 @@
       notice_email: rec.notice_email || (rec.notice && rec.notice.via === 'email' ? rec.notice : null),
       waste_kg: d.waste_kg, size: (rec.derived || {}).size || '', missing_count: (rec.derived || {}).missing_count || 0,
       email_status: rec.email_status || '', sent_at: rec.sent_at, deleted: !!rec.deleted_at, photo_count: rec.photos.length,
-      cloud: rec.cloud && rec.cloud.number ? { number: rec.cloud.number, pending: rec.cloud.pending || '', error: rec.cloud.error || '', saved: !!rec.cloud.saved_at,
+      cloud: rec.cloud ? { number: rec.cloud.number || '', pending: rec.cloud.pending || '', error: rec.cloud.error || '', saved: !!rec.cloud.saved_at,
         folder_url: rec.cloud.folder_url || '', sheet_url: rec.cloud.sheet_url || '' } : null,
     };
   }
@@ -241,7 +241,7 @@
 
   // ---------------------------------------------------------------- Google Drive and Sheets filing
   const OFFLINE = 'No internet connection. Generate needs one so the report gets its official number and is saved to Google Drive. Your answers are safe on this device; try again when you are back online.';
-  const BATCH_BYTES = 2.5 * 1024 * 1024, JSON_PHOTO_LIMIT = 6 * 1024 * 1024;
+  const JSON_PHOTO_LIMIT = 6 * 1024 * 1024;
   function markPending(rec, mode) {
     if (!rec.cloud || !rec.cloud.number) return;
     rec.cloud.pending = mode === 'full' || rec.cloud.pending === 'full' ? 'full' : mode;
@@ -286,43 +286,83 @@
     return out;
   }
 
+  // A report generated without internet waits here (pending 'issue') until it can get its number.
+  async function issueNumber(id) {
+    const cl = window.AvrisCloud;
+    let rec = await enqueue(() => getRec(id));
+    if (!rec || !rec.cloud || rec.cloud.number) return rec;
+    if (rec.client && isTemp(rec.client.id)) {
+      await flushClientQueue(false);
+      rec = await enqueue(() => getRec(id));
+      if (isTemp(rec.client.id)) throw fail('The new client is not sent yet.', 502);
+    }
+    const type = isInst(rec) ? 'inst' : isPost(rec) ? 'post' : 'pre';
+    const issued = await cl.call('issue', { draft: rec.id, by: rec.sent_by || rec.updated_by || '', type, client_id: rec.client ? rec.client.id : undefined }, 25000);
+    if (type === 'inst' && String(issued.number).indexOf('Avris/CHUGG/I.R/') !== 0) throw fail('The Google script gave a number that is not an installation number. Update the script.', 502);
+    return enqueue(async () => {
+      const r2 = await getRec(id);
+      if (r2.cloud.number) return r2;
+      const res = await pyJson('apply_fields', [dataOf(r2), JSON.stringify({ report_no: issued.number })]);
+      r2.data = res.data;
+      r2.cloud = { ...r2.cloud, number: issued.number, pending: 'full', error: '', seq: (r2.cloud.seq || 0) + 1 };
+      logEvent(r2, r2.sent_by || '', 'number issued', issued.number);
+      await putRec(r2);
+      fire('avris-synced', id);
+      return r2;
+    });
+  }
+
+  // Uploads one report. The register row (small) goes first, then each file in its own request with the
+  // Submission ID, then the row again with the file links. Files already uploaded for this version are skipped
+  // on a retry, so a closed tab or a lost connection resumes where it stopped.
   const inflight = new Map();
   function cloudSave(id) {
     if (inflight.has(id)) return inflight.get(id);
     const p = (async () => {
       const cl = window.AvrisCloud;
-      const snap = await enqueue(() => getRec(id));
-      if (!snap || !snap.cloud || !snap.cloud.number || !snap.cloud.pending || !cl.enabled()) return snap;
-      const wantFiles = snap.cloud.pending === 'full';
-      if (wantFiles && snap.status !== 'sent') return snap;           // reopened for editing: wait for the next Generate
+      let snap = await enqueue(() => getRec(id));
+      if (!snap || !snap.cloud || !snap.cloud.pending || !cl.enabled()) return snap;
+      if (snap.status !== 'sent' && (snap.cloud.pending === 'full' || snap.cloud.pending === 'issue')) return snap;   // reopened for editing: wait for the next Generate
       try {
+        if (snap.cloud.pending === 'issue') {
+          if (snap.deleted_at) return enqueue(async () => { const r2 = await getRec(id); r2.cloud.pending = ''; await putRec(r2); return r2; });
+          snap = await issueNumber(id);
+        }
+        if (!snap.cloud.number) return snap;
+        const wantFiles = snap.cloud.pending === 'full';
         const b = await enqueue(() => buildBundle(id, wantFiles));
+        const base = { number: b.number, row: b.row, hour: b.hour, void: b.deleted, client_id: b.client_id || undefined };
         let folder = '';
         if (wantFiles) {
-          folder = (await cl.call('begin', { number: b.number, customer: b.customer }, 45000)).folder_url;
-          const batches = []; let cur = [], size = 0;
+          const keep = b.files.filter((f) => f.sub === 'Photos').map((f) => f.name);
+          folder = (await cl.call('begin', { number: b.number, customer: b.customer, keep }, 45000)).folder_url;
+          await cl.call('row', { ...base, generated: true }, 45000);   // the report data first: it is in the register even if photos fail
+          const up = snap.cloud.up && snap.cloud.up.seq === b.seq ? new Set(snap.cloud.up.names) : new Set();
           for (const f of b.files) {
+            if (up.has(f.name)) continue;
             const b64 = await toB64(f.blob);
-            if (cur.length && size + b64.length > BATCH_BYTES) { batches.push(cur); cur = []; size = 0; }
-            cur.push({ sub: f.sub, name: f.name, mime: f.mime, b64 }); size += b64.length;
+            // time allowed: a minute plus the file at 30 KB a second (a slow site connection), at most 5.5 minutes (the script's own limit is 6)
+            await cl.call('files', { number: b.number, submission: id, items: [{ sub: f.sub, name: f.name, mime: f.mime, b64 }] }, Math.min(330000, 60000 + Math.round(b64.length / 30)));
+            up.add(f.name);
+            await enqueue(async () => { const r2 = await getRec(id); if (r2 && r2.cloud) { r2.cloud.up = { seq: b.seq, names: [...up] }; r2.cloud.progress = `${up.size} of ${b.files.length} files`; await putRec(r2); } });
+            fire('avris-progress', id);
           }
-          if (cur.length) batches.push(cur);
-          for (const items of batches) await cl.call('files', { number: b.number, items }, 120000);
         }
-        const reg = await cl.call('row', { number: b.number, row: b.row, hour: b.hour, void: b.deleted, generated: wantFiles, client_id: b.client_id || undefined }, 45000);
+        const reg = await cl.call('row', { ...base, generated: wantFiles }, 45000);
         return await enqueue(async () => {
           const r2 = await getRec(id);
-          r2.cloud = { ...r2.cloud, sheet_url: reg.sheet_url, saved_at: nowIso(), error: '' };
+          r2.cloud = { ...r2.cloud, sheet_url: reg.sheet_url, saved_at: nowIso(), error: '', progress: '' };
           if (folder) r2.cloud.folder_url = folder;
-          if ((r2.cloud.seq || 0) === b.seq) r2.cloud.pending = '';  // nothing changed while uploading
-          else setTimeout(syncPending, 1500);                         // it changed: send the latest version too
+          if ((r2.cloud.seq || 0) === b.seq) { r2.cloud.pending = ''; r2.cloud.up = null; }   // nothing changed while uploading
+          else setTimeout(syncPending, 1500);                                                // it changed: send the latest version too
           await putRec(r2);
-          setTimeout(() => { try { window.dispatchEvent(new CustomEvent('avris-synced', { detail: id })); } catch { /* old browser */ } }, 0);
+          fire('avris-synced', id);
           return r2;
         });
       } catch (e) {
         const msg = e.message;
-        await enqueue(async () => { const r2 = await getRec(id); if (r2 && r2.cloud) { r2.cloud.error = msg; await putRec(r2); } });
+        await enqueue(async () => { const r2 = await getRec(id); if (r2 && r2.cloud) { r2.cloud.error = msg; r2.cloud.tries = (r2.cloud.tries || 0) + 1; r2.cloud.last_try = nowIso(); await putRec(r2); } });
+        fire('avris-progress', id);
         throw e;
       }
     })();
@@ -330,6 +370,19 @@
     const done = () => inflight.delete(id);
     p.then(done, done);
     return p;
+  }
+
+  /** Everything still waiting to upload: reports (number, data, files) and clients added offline. */
+  async function outbox() {
+    const items = [];
+    for (const r of await allRecs()) {
+      if (!(r.cloud && r.cloud.pending)) continue;
+      if (r.status !== 'sent' && (r.cloud.pending === 'full' || r.cloud.pending === 'issue')) continue;
+      items.push({ id: r.id, kind: 'report', customer: r.data.customer || '', number: r.cloud.number || '', step: r.cloud.pending === 'issue' ? 'number' : r.cloud.pending === 'full' ? 'files' : 'register',
+        error: r.cloud.error || '', progress: r.cloud.progress || '', tries: r.cloud.tries || 0 });
+    }
+    for (const q of await clientQueue()) items.push({ kind: 'client', customer: q.fields.name, number: q.temp, step: 'client', error: '' });
+    return { items, syncing, online: navigator.onLine !== false };
   }
 
   // ---------------------------------------------------------------- email to the AVRIS team
@@ -401,15 +454,18 @@
       const rec = await getRec(id);
       if (!rec) throw fail('That report was not found.', 404);
       if (rec.status !== 'sent') throw fail('Generate the report first.', 409);
+      if (rec.cloud && !rec.cloud.number) throw fail('The report is waiting for its number. It gets one when the phone is online; then send it.', 409);
+      if (!rec.send_ids) rec.send_ids = {};
+      if (!rec.send_ids.notify) { rec.send_ids.notify = uuid(); await putRec(rec); }   // the same ID on every retry until it goes
       const dj = dataOf(rec), pj = photosOf(rec), pm = await photoMap(rec);
       const mail = await pyJson('notice_content', [dj, pj]);
       const base = await py('safe_name', [dj]);
       const bytes = await py('export', [dj, pj, 'pdf', 'team'], pm);   // the one report document
       const att = { name: `${base}.pdf`, mime: TYPES.pdf, b64: await toB64(new Blob([bytes], { type: TYPES.pdf })) };
-      return { mail, att, number: rec.data.report_no, customer: rec.data.customer };
+      return { mail, att, number: rec.data.report_no, customer: rec.data.customer, send_id: rec.send_ids.notify };
     });
     const payload = { subject: pack.mail.subject, text: pack.mail.text, html: pack.mail.html,
-      attachments: [pack.att], number: pack.number, customer: pack.customer, by: who };
+      attachments: [pack.att], number: pack.number, customer: pack.customer, by: who, send_id: pack.send_id };
     // service@ is always copied (Cc), whatever is in the list. Scripts before protocol 4 have no Cc, so it goes in To there.
     const to = want.filter((a) => a !== CRM);
     let proto = 1;
@@ -433,6 +489,7 @@
     return enqueue(async () => {
       const r2 = await getRec(id);
       r2.notice_email = { via: 'email', to: to.join(', '), cc: CRM, at: nowIso(), by: who };
+      if (r2.send_ids) delete r2.send_ids.notify;   // a later resend is a new email
       logEvent(r2, who, 'report emailed', to.join(', ') + ' (cc ' + CRM + ')');
       markPending(r2, 'row');
       await touch(r2, who);
@@ -450,17 +507,18 @@
     if (syncing) { again = true; return; }
     syncing = true;
     try {
+      try { await flushClientQueue(false); } catch { /* offline or refused: retried on the next run */ }
       do {
         again = false;
         for (const r of await allRecs()) {
           if (!(r.cloud && r.cloud.pending)) continue;
-          if (r.cloud.pending === 'full' && r.status !== 'sent') continue;   // reopened for editing: waits for Generate
+          if ((r.cloud.pending === 'full' || r.cloud.pending === 'issue') && r.status !== 'sent') continue;   // reopened for editing: waits for Generate
           try { await cloudSave(r.id); } catch (e) { if (window.AvrisCloud.isNetwork(e)) { again = false; break; } }
         }
       } while (again);
     } finally { syncing = false; }
   }
-  const hasPending = async () => (await allRecs()).some((r) => r.cloud && r.cloud.pending && !(r.cloud.pending === 'full' && r.status !== 'sent'));
+  const hasPending = async () => (await clientQueue()).length > 0 || (await allRecs()).some((r) => r.cloud && r.cloud.pending && !((r.cloud.pending === 'full' || r.cloud.pending === 'issue') && r.status !== 'sent'));
 
   // ---------------------------------------------------------------- clients
   // The client list (with every report's summary) is cached on the device, so search, prefill and Previous visits
@@ -787,28 +845,30 @@
         const d = await pyJson('derive', [dataOf(rec), photosOf(rec)]);
         if (d.missing.length) return E('Some required details are still missing.', 400, { missing: d.missing });
         if (!(rec.client && rec.client.id)) return E('Pick the client for this report first.', 409, { client: true });
-        if (window.AvrisCloud.enabled() && isTemp(rec.client.id)) {   // a client added offline: send it first to get its AVC ID
-          if (navigator.onLine === false) return E(OFFLINE, 503);
-          try { await flushClientQueue(true); } catch (e) { return E('The new client could not be sent: ' + e.message, 502); }
-          Object.assign(rec, { client: (await getRec(rec.id)).client });
-          if (isTemp(rec.client.id)) return E('The new client could not be sent yet. Try again in a moment.', 502);
-        }
+        rec.sent_by = who;
         if (window.AvrisCloud.enabled()) {
+          // Generate never waits on the network for long. Online, the number is issued now. Offline, or when the
+          // register does not answer, the report is completed on the phone and waits in the outbox for its number.
+          let issued = null, why = '';
           if (!(rec.cloud && rec.cloud.number)) {
-            if (navigator.onLine === false) return E(OFFLINE, 503);
-            let issued;
-            if (isInst(rec)) {   // older scripts would hand out a pre-installation number: check first
-              let pv = 0;
-              try { pv = await window.AvrisCloud.protocol(); } catch (e) { return E(e.message, 502); }
-              if (pv < 5) return E('The Google script needs its December 2026 update before installation reports can be numbered. Bharath V: update it from cloud/Code.gs (cloud/SETUP.md, step 8), then generate again.', 409);
+            if (navigator.onLine === false) why = 'No internet. It gets its number and uploads when the phone is online.';
+            else {
+              try {
+                if (isTemp(rec.client.id)) { await flushClientQueue(true); rec.client = (await getRec(rec.id)).client; }
+                if (isTemp(rec.client.id)) throw new Error('The new client is not sent yet.');
+                issued = await window.AvrisCloud.call('issue', { draft: rec.id, by: who, type: isInst(rec) ? 'inst' : isPost(rec) ? 'post' : 'pre', client_id: rec.client.id }, 25000);
+                if (isInst(rec) && String(issued.number).indexOf('Avris/CHUGG/I.R/') !== 0) return E('The Google script gave a number that is not an installation number. Update the script (cloud/SETUP.md, step 8).', 502);
+              } catch (e) { why = e.message; }
             }
-            try { issued = await window.AvrisCloud.call('issue', { draft: rec.id, by: who, type: isInst(rec) ? 'inst' : isPost(rec) ? 'post' : 'pre', client_id: rec.client.id }, 25000); }
-            catch (e) { return window.AvrisCloud.isNetwork(e) && navigator.onLine === false ? E(OFFLINE, 503) : E(e.message, 502); }
-            if (isInst(rec) && String(issued.number).indexOf('Avris/CHUGG/I.R/') !== 0) return E('The Google script gave a number that is not an installation number. Update the script (cloud/SETUP.md, step 8).', 502);
-            const res = await pyJson('apply_fields', [dataOf(rec), JSON.stringify({ report_no: issued.number })]);
-            rec.data = res.data;
-            rec.cloud = { number: issued.number, pending: '', error: '', saved_at: '', folder_url: '', sheet_url: '', seq: 0 };
-            logEvent(rec, who, 'number issued', issued.number);
+            if (issued) {
+              const res = await pyJson('apply_fields', [dataOf(rec), JSON.stringify({ report_no: issued.number })]);
+              rec.data = res.data;
+              rec.cloud = { number: issued.number, pending: '', error: '', saved_at: '', folder_url: '', sheet_url: '', seq: 0 };
+              logEvent(rec, who, 'number issued', issued.number);
+            } else {
+              rec.cloud = { number: '', pending: 'issue', error: why, saved_at: '', folder_url: '', sheet_url: '', seq: (rec.cloud && rec.cloud.seq) || 0 };
+              logEvent(rec, who, 'waiting to upload', why.slice(0, 120));
+            }
           }
           markPending(rec, 'full');
         }
@@ -986,5 +1046,5 @@
     return mine;
   }
 
-  window.AvrisLocal = { request, warm: () => boot(), purgeTrash, inMemory: () => memory, syncPending, hasPending, isSyncing: () => syncing, refreshClients };
+  window.AvrisLocal = { request, warm: () => boot(), purgeTrash, inMemory: () => memory, syncPending, hasPending, isSyncing: () => syncing, refreshClients, outbox };
 })();

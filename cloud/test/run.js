@@ -67,10 +67,10 @@ const generate = (w, type, d, row, extra = {}) => {
   return { number: iss.number, client: r.client_id };
 };
 
-test('ping reports protocol 9 and the master sheet', () => {
+test('ping reports protocol 10 and the master sheet', () => {
   const w = world();
   const p = w.ok('ping');
-  assert.strictEqual(p.protocol, 9);
+  assert.strictEqual(p.protocol, 10);
   assert.strictEqual(p.sheet_url, w.ss.getUrl());
   ['Client View', 'Staff', 'Outbox', 'Errors', 'Feedback', 'S.A details', 'INST details', 'P.I details', 'Hour metre readings'].forEach((n) => {
     if (n !== 'Client View') assert.ok(w.sheet(n), n + ' tab made');
@@ -301,6 +301,62 @@ test('the client list carries reports and the fields to pre-fill from', () => {
   assert.deepStrictEqual(inst.fill, { plant_no: 'TEST-C-75-01', size: 'CHUGG 75', installed: '01/12/2026' });
   assert.strictEqual(inst.visit, '01/12/2026');
   assert.strictEqual(mine.find((r) => r.type === 'P.I').fill.meter, '00012:30');
+});
+
+test('a repeated email (same Send ID, answer lost) is not sent twice', () => {
+  const w = world();
+  const g = generate(w, 'post', draft(300), { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001' });
+  const body = { to: ['customer@example.com'], subject: 'TEST', number: g.number, by: 'TEST Tech', send_id: 'send-abc', attachments: [{ name: 'a.pdf', b64: 'AA==' }] };
+  w.ok('notify', body);
+  const again = w.ok('notify', body);
+  assert.strictEqual(again.repeat, true);
+  assert.strictEqual(w.env._mail.length, 1);
+  w.ok('notify', { ...body, send_id: 'send-def' });
+  assert.strictEqual(w.env._mail.length, 2, 'a new Send ID is a new email');
+  assert.strictEqual(w.sheet('Outbox').objects().filter((o) => o['Send ID'] === 'send-abc').length, 1);
+});
+
+test('files are checked against the Submission ID; photos already uploaded are kept on a retry', () => {
+  const w = world();
+  const iss = w.ok('issue', { draft: draft(310), type: 'post' });
+  w.ok('begin', { number: iss.number, customer: 'TEST Alpha School', keep: ['Photo 01.jpg', 'Photo 02.jpg'] });
+  assert.match(w.call('files', { number: iss.number, submission: draft(999), items: [{ sub: 'Photos', name: 'Photo 01.jpg', b64: 'AA==' }] }).error, /Submission ID/);
+  w.ok('files', { number: iss.number, submission: draft(310), items: [{ sub: 'Photos', name: 'Photo 01.jpg', b64: 'AA==' }] });
+  w.ok('files', { number: iss.number, submission: draft(310), items: [{ sub: 'Photos', name: 'Photo 09 - old.jpg', b64: 'AA==' }] });
+  w.ok('begin', { number: iss.number, customer: 'TEST Alpha School', keep: ['Photo 01.jpg', 'Photo 02.jpg'] });   // the retry
+  const fid = w.sheet('Numbers').objects().find((r) => r['Report no.'] === iss.number)['Folder id'];
+  const photos = w.env._Drive.folders[fid].folders.find((f) => f.name === 'Photos').files.filter((f) => !f.trashed).map((f) => f.name);
+  assert.deepStrictEqual(photos, ['Photo 01.jpg'], 'kept photo stays, a photo no longer in the report goes');
+  w.ok('files', { number: iss.number, submission: draft(310), items: [{ sub: 'Photos', name: 'Photo 01.jpg', b64: 'AA==' }] });
+  assert.strictEqual(w.env._Drive.folders[fid].folders.find((f) => f.name === 'Photos').files.filter((f) => !f.trashed).length, 1, 'same name replaces, never doubles');
+});
+
+test('a cell over 45,000 characters is cut, with a note', () => {
+  const w = world();
+  const iss = w.ok('issue', { draft: draft(320), type: 'post' });
+  w.ok('begin', { number: iss.number, customer: 'TEST Alpha School' });
+  w.ok('row', { number: iss.number, client_id: 'AVC-0001', generated: true, row: { Customer: 'TEST Alpha School', Remarks: 'x'.repeat(60000) } });
+  const r = w.sheet('P.I details').objects().find((x) => x['Report no.'] === iss.number);
+  assert.ok(r.Remarks.length < 50000 && /full text is in report data\.json/.test(r.Remarks));
+});
+
+test('the daily health check passes quietly, and emails the admins when something fails', () => {
+  const w = world();
+  w.env._props.ADMIN_EMAIL = 'admin@example.com';
+  assert.match(w.ctx.installHealthCheck(), /set/);
+  w.ctx.installHealthCheck();
+  assert.strictEqual(w.env._triggers.length, 1, 'one trigger, never two');
+  assert.match(w.ctx.dailyHealthCheck(), /^ok/);
+  assert.strictEqual(w.env._mail.length, 0);
+  w.env._quota = 3; w.env._storage = [97, 100];
+  const r = w.ctx.dailyHealthCheck();
+  assert.match(r, /Drive is 97% full/); assert.match(r, /only 3 emails/);
+  assert.strictEqual(w.env._mail.length, 1);
+  assert.strictEqual(w.env._mail[0].to, 'admin@example.com,avrisservice@gmail.com');
+  assert.match(w.sheet('Errors').objects().pop().Message, /97% full/);
+  delete w.env._props.MASTER_ID; vm.runInContext('MASTER_ = null', w.ctx);
+  w.env._props.MASTER_ID = 'missing';
+  assert.match(w.ctx.dailyHealthCheck(), /Master register: The master register/);
 });
 
 console.log(`\n${passed} tests passed`);

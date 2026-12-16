@@ -96,7 +96,7 @@ class Folder {
   createFolder(n) { const f = new Folder(n); this.folders.push(f); return f; }
   getFiles() { return iter(this.files.filter((f) => !f.trashed)); }
   getFilesByName(n) { return iter(this.files.filter((f) => f.name === n && !f.trashed)); }
-  createFile(blob) { const f = new File(blob.getName(), blob, this); this.files.push(f); return f; }
+  createFile(blob, content) { if (typeof blob === 'string') blob = { getName: () => blob, bytes: Buffer.from(String(content || '')) }; const f = new File(blob.getName(), blob, this); this.files.push(f); return f; }
 }
 const Drive = { folders: {}, sheets: {} };
 
@@ -129,13 +129,15 @@ function makeEnv() {
       getFolderById: (id) => { const f = Drive.folders[id]; if (!f) throw new Error('no folder'); return f; },
       createFolder: (n) => new Folder(n),
       getFileById: () => ({ moveTo() {} }),
+      getStorageUsed: () => env._storage[0], getStorageLimit: () => env._storage[1],
     },
     PropertiesService: { getScriptProperties: () => ({
       getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: (k) => { delete props[k]; } }) },
     LockService: { getScriptLock: () => ({
       tryLock: () => { if (held) throw new Error('Lock already held: nested withLock_'); held = true; return true; },
       releaseLock: () => { held = false; } }) },
-    MailApp: { getRemainingDailyQuota: () => 100, sendEmail: (o) => mail.push(o) },
+    MailApp: { getRemainingDailyQuota: () => env._quota, sendEmail: (o) => mail.push(o) },
+    ScriptApp: { getProjectTriggers: () => env._triggers, newTrigger: (fn) => { const t = { fn }; const b = { timeBased: () => b, everyDays: () => b, atHour: () => b, inTimezone: () => b, create: () => { env._triggers.push({ getHandlerFunction: () => fn }); return t; } }; return b; } },
     Utilities: {
       formatDate: (d, tz, p) => fmt(d, p),
       parseDate: (s, tz, p) => { const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(s); return new FakeDate(RealDate.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - 330 * 60000); },
@@ -145,7 +147,7 @@ function makeEnv() {
       getUuid: () => '00000000-0000-4000-8000-' + String(++idn).padStart(12, '0'),
     },
     ContentService: { createTextOutput: (s) => ({ s, setMimeType() { return this; } }), MimeType: { JSON: 'json' } },
-    _props: props, _mail: mail, _log: [], _setNow: (t) => { now = t; }, _Spreadsheet: Spreadsheet, _Drive: Drive, _Folder: Folder,
+    _props: props, _mail: mail, _quota: 100, _storage: [10, 100], _triggers: [], _log: [], _setNow: (t) => { now = t; }, _Spreadsheet: Spreadsheet, _Drive: Drive, _Folder: Folder,
   };
   return env;
 }

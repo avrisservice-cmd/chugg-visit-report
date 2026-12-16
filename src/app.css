@@ -850,3 +850,12 @@ body.dark .chip.outline, body.dark .stepsbtn { background: transparent !importan
 .cl-links { grid-column: 2; display: flex; gap: 12px; }
 .cl-links a { color: var(--ink); font-weight: 700; }
 body.dark .cl-card, body.dark .cl-prev, body.dark .cl-item { border-color: var(--card); }
+
+/* ---------------------------------------------------------------- outbox badge: waiting to upload */
+.outbox-badge { position: fixed; z-index: 60; top: calc(env(safe-area-inset-top, 0px) + 8px); right: 8px; border: 2px solid var(--ink);
+  background: #fff4cc; color: var(--ink); font: 700 13px/1 var(--font); padding: 8px 10px; cursor: pointer; box-shadow: 3px 3px 0 var(--ink); }
+.outbox-badge::before { content: '↑ '; }
+.outbox-badge.off { background: #fff; border-color: var(--red); color: var(--red); box-shadow: 3px 3px 0 var(--red); }
+.outbox-badge.busy::before { content: '⟳ '; }
+.ob-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.ob-list li { border-top: 1px solid #d1d5db; padding-top: 6px; font-size: 15px; }

@@ -1083,7 +1083,7 @@
     screen({
       header: [h('div', { class: 'row between' }, tag(['AVRIS', true], ['Reports', false]),
         h('button', { type: 'button', class: 'chip outline tiny profchip', 'aria-label': 'Profile and access', onclick: () => { location.hash = isAdmin() ? '#/admin' : '#/me'; } }, isAdmin() ? '★ ' + MASTER_NAME + ' · MASTER' : (ID.name || 'Employee') + ' · EMPLOYEE')),
-      ...title('AVRIS reports', 'Tap a report to start it. Everything saves on this device as you type.'), testPill(), startCards(),
+      ...title('AVRIS reports', 'Tap a report to start it. Everything saves on this device as you type.'), registerWarning(), testPill(), startCards(),
       h('span', { class: 'tl', style: 'display:block;margin-top:22px' }, 'YOUR REPORTS'), h('div', { class: 'home-tools' }, tabs, ftypes, search)],
       body: h('div', null, bulk, h('div', { id: 'list', class: 'list-grid', style: 'margin-top:12px' })),
       size: 'full',
@@ -2004,7 +2004,7 @@
       const g = c.getContext('2d');
       g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);   // transparent PNGs print on white
       g.drawImage(bmp, 0, 0, c.width, c.height);
-      const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.86));
+      const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.7));   // 1600 px, quality 0.7: about 250 to 400 KB a photo
       if (blob) return new File([blob], (file.name || 'photo').replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' });
     } catch { /* send the original */ }
     return file;
@@ -3007,9 +3007,10 @@
     if (S.driveSaving[id]) return S.driveSaving[id];
     const p = api('POST', `/api/reports/${id}/cloudsave`)
       .then(() => { toast('Saved to Google Drive', 'ok'); return ''; })
-      .catch((e) => { toast('Not saved to Google Drive yet. Use Retry on the report.', 'err'); return e.message || 'error'; })
+      .catch((e) => { toast('Waiting to upload. It retries by itself.', 'err'); return e.message || 'error'; })
       .finally(async () => {
         delete S.driveSaving[id];
+        paintOutbox();
         if (S.screen === 'lead' && R && R.id === id) { try { R = await loadReport(id); } catch { /* keep */ } renderLead(true); }
       });
     S.driveSaving[id] = p;
@@ -3018,12 +3019,13 @@
   async function sendReport() {
     try {
       await flush();
-      if (S.meta.cloud && navigator.onLine === false) { toast('No internet connection. Generate needs one so the report gets its number and is saved to Google Drive. Your answers are safe.', 'err'); return; }
       const sb = $('footer .btn.send'); if (sb) { sb.disabled = true; sb.textContent = 'Generating…'; }
       const { report } = await api('POST', `/api/reports/${R.id}/send`);
       R = report; S.justSent = true;
-      if (S.meta.cloud) saveInBackground(R.id);
-      toast('Report generated', 'ok');
+      if (S.meta.cloud && navigator.onLine !== false) saveInBackground(R.id);
+      paintOutbox();
+      if (R.cloud && !R.cloud.number) toast('Saved on this phone. It gets its number and uploads by itself when the phone is online.', 'ok');
+      else toast('Report generated', 'ok');
       location.hash = '#/lead/' + R.id;
     } catch (e) {
       if (e.data && e.data.missing) { R.missing = e.data.missing; renderStep(true); }
@@ -3046,11 +3048,14 @@
   function driveLine() {
     const c = R.cloud;
     if (!c) return null;
+    if (!c.number && c.pending === 'issue') return h('div', { class: 'notice warn' }, h('b', null, 'Waiting to upload: no report number yet.'),
+      h('div', { style: 'margin-top:4px' }, 'The report is safe on this phone. When the phone is online it gets its number and uploads by itself. Then send it to the customer.'),
+      c.error && !/^No internet/.test(c.error) ? h('div', { style: 'margin-top:4px;font-weight:400' }, 'Last try: ' + c.error) : null);
     if (S.driveSaving && S.driveSaving[R.id]) return h('div', { class: 'notice' }, h('b', null, 'Saving to Google Drive in the background…'),
       h('div', { style: 'margin-top:4px' }, 'You can send the report now. Keep the tool open until this says Saved.'));
     const link = (href, text) => (href ? h('a', { href, target: '_blank', rel: 'noopener', style: 'color:inherit;font-weight:700;margin-right:14px' }, text) : null);
     if (c.pending && !(R.status !== 'sent' && c.pending === 'full')) {
-      if (!c.error) return h('div', { class: 'notice' }, h('b', null, 'Syncing with Google Drive…'),
+      if (!c.error) return h('div', { class: 'notice' }, h('b', null, 'Syncing with Google Drive…' + (c.progress ? ` (${c.progress})` : '')),
         h('div', { style: 'margin-top:4px' }, 'This happens on its own. Keep the tool open with internet for a moment.'));
       return h('div', { class: 'notice warn' }, `Not saved to Google Drive yet: ${c.error} It retries on its own every minute; you can also press Retry.`,
         h('div', { style: 'margin-top:8px' }, h('button', { type: 'button', class: 'chip', onclick: async () => {
@@ -3167,6 +3172,8 @@
   const sendLeft = () => [waDone() ? null : 'WhatsApp', mailDone() ? null : 'email'].filter(Boolean);
   function sendBox() {
     if (R.status !== 'sent' || R.deleted) return null;
+    if (R.cloud && !R.cloud.number) return group('SEND REPORT (WHATSAPP AND EMAIL, BOTH REQUIRED)', h('div', { class: 'notice warn', style: 'margin:0' },
+      'Send it to the customer once it has its report number. That happens by itself when the phone is online.'));
     const canMail = !!S.meta.email_enabled, canWa = !!R.wa_number;
     const msg = h('details', { class: 'msgpeek' }, h('summary', null, 'See the message'), h('div', { class: 'wa-msg' }, R.wa_text || ''));
     const waA = (label, kind, fn) => h('a', { class: 'btn ' + kind, href: waLink(), target: '_blank', rel: 'noopener', onclick: () => { fn(); } }, label);
@@ -3208,7 +3215,7 @@
           ord(8, group('HISTORY', hist))),
         h('div', { class: 'lg-side' },
           ord(1, h('div', { class: 'stack' },
-            justSent ? h('div', { class: 'notice ok' }, 'Report generated. Send it to the customer below, on WhatsApp and by email.') : null,
+            justSent && !(R.cloud && !R.cloud.number) ? h('div', { class: 'notice ok' }, 'Report generated. Send it to the customer below, on WhatsApp and by email.') : null,
             emailStatusLine(),
             driveLine(),
             R.deleted ? btn('Restore from trash', 'primary', async () => { try { await api('POST', `/api/reports/${R.id}/restore`); const k = await pullRemote(); applyRemote(k, ''); toast('Restored', 'ok'); location.replace('#/lead/' + R.id); } catch (e) { toast(e.message, 'err'); } }) : null)),
@@ -3225,7 +3232,13 @@
       footer: [btn('Home', 'primary', goHome)],
     }, keep);
     updatePresence();
-    if (justSent) {
+    if (justSent && R.cloud && !R.cloud.number) {   // generated offline: completed on the phone, waiting for its number
+      setTimeout(() => modal({ icon: 'check', tone: 'ok', title: 'Saved on this phone',
+        body: h('div', null, h('p', null, (R.customer || 'This visit') + ' is completed and safe on this phone.'),
+          h('p', null, 'It has no report number yet. When the phone is online it gets its number and uploads by itself. Then open it here and send it to the customer on WhatsApp and by email.'),
+          h('p', { class: 'muted' }, 'The badge at the top shows what is waiting to upload.')),
+        actions: [{ label: 'OK', kind: 'primary', value: false }] }), REDUCED() ? 0 : 450);
+    } else if (justSent) {
       setTimeout(async () => {
         const c = R.cloud;
         const v = await modal({
@@ -3233,7 +3246,7 @@
           body: h('div', null, h('p', { class: 'big-no' }, R.report_no || ''), h('p', null, (R.customer || 'This visit') + ' is now in Completed. Send it to the customer now, on WhatsApp and by email. Both are required.'),
             h('p', { class: 'muted' }, [R.wa_number ? `WhatsApp: ${R.cust_name || 'customer'}, ${waShow()}` : 'No WhatsApp number', m.email_enabled ? `Email: ${sendTo().join(', ') || 'nobody yet'}, cc ${m.cc_email}` : ''].filter(Boolean).join('. ') + '.'),
             S.driveSaving && S.driveSaving[R.id] ? h('p', { class: 'muted' }, 'Saving to Google Drive in the background. You can send now.')
-              : c && c.saved ? h('p', { class: 'muted' }, 'Saved to Google Drive and the register.') : c && c.pending ? h('p', { class: 'muted' }, 'Not on Google Drive yet. Use Retry on this screen.') : null),
+              : c && c.saved ? h('p', { class: 'muted' }, 'Saved to Google Drive and the register.') : c && c.pending ? h('p', { class: 'muted' }, 'Waiting to upload. It uploads by itself; the badge at the top shows it.') : null),
           actions: R.wa_number && m.email_enabled && sendTo().length ? [{ label: 'Send both', kind: 'primary', value: 'both', href: waLink() }]
             : [{ label: 'OK', kind: 'primary', value: false }],
         });
@@ -3386,10 +3399,59 @@
   });
   // Anything not yet in Google Drive is retried every minute while the app is open.
   setInterval(() => { if (!document.hidden) window.AvrisLocal.hasPending().then((p) => { if (p) window.AvrisLocal.syncPending(); }).catch(() => {}); }, 60000);
-  window.addEventListener('beforeunload', (e) => { if (Object.keys(SV.pending).length || SV.sending) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', (e) => { if (Object.keys(SV.pending).length || SV.sending || OB.n > 0) { e.preventDefault(); e.returnValue = ''; } });
+  // ---------------------------------------------------------------- outbox badge: "Waiting to upload (n)"
+  const OB = { n: 0, items: [], persisted: null };
+  async function paintOutbox() {
+    let o;
+    try { o = await window.AvrisLocal.outbox(); } catch { return; }
+    OB.n = o.items.length; OB.items = o.items;
+    let el = $('#outbox');
+    if (!OB.n) { if (el) el.remove(); return; }
+    if (!el) { el = h('button', { type: 'button', id: 'outbox', class: 'outbox-badge', onclick: openOutbox }); document.body.append(el); }
+    const busy = o.syncing && o.online;
+    el.className = 'outbox-badge' + (o.online ? '' : ' off') + (busy ? ' busy' : '');
+    el.textContent = `${busy ? 'Uploading' : 'Waiting to upload'} (${OB.n})`;
+    el.setAttribute('aria-label', `${OB.n} item(s) waiting to upload to the AVRIS register. Tap for details.`);
+  }
+  async function openOutbox() {
+    await paintOutbox();
+    const stepName = { number: 'needs its report number', files: 'report files and photos', register: 'register row', client: 'new client' };
+    const list = h('ul', { class: 'ob-list' }, OB.items.map((it) => h('li', null, h('b', null, it.customer || 'Untitled'), ' ', it.number ? `(${it.number})` : '',
+      h('div', { class: 'hint', style: 'margin:2px 0 0' }, stepName[it.step] + (it.progress ? ` · ${it.progress} uploaded` : '') + (it.tries ? ` · ${it.tries} attempt(s)` : '')),
+      it.error ? h('div', { class: 'hint', style: 'margin:2px 0 0;color:var(--red)' }, it.error) : null)));
+    const warn = OB.persisted === false ? h('div', { class: 'notice warn', style: 'margin:0' }, 'This phone may clear stored data for this site if the app is not opened for some days (iPhone Safari does this after 7 days). Upload soon, and download a backup now.') : null;
+    const v = await modal({ title: `Waiting to upload (${OB.n})`, wide: true,
+      body: h('div', { class: 'stack' }, h('p', { class: 'hint', style: 'margin:0' }, navigator.onLine === false ? 'No internet. Everything here is safe on this phone and uploads by itself when the phone is online. Keep the app open for a minute then.' : 'These upload by itself: when the app opens, when the internet returns, and every minute while the app is open.'), warn, list),
+      actions: [{ label: 'Download backup', value: 'backup' }, { label: 'Close', value: false }, { label: 'Upload now', kind: 'primary', value: 'now' }] });
+    if (v === 'backup') download('/api/backup', 'backup');
+    if (v === 'now') { if (navigator.onLine === false) { toast('No internet yet. It uploads by itself when the phone is online.', 'err'); return; } toast('Uploading…'); await window.AvrisLocal.syncPending(); await paintOutbox(); toast(OB.n ? 'Some items are still waiting. Tap the badge to see why.' : 'Everything is uploaded.', OB.n ? 'err' : 'ok'); }
+  }
+  ['avris-synced', 'avris-progress', 'avris-clients', 'online', 'offline'].forEach((ev) => window.addEventListener(ev, () => paintOutbox()));
+  setInterval(paintOutbox, 5000);
+  setTimeout(paintOutbox, 1500);
+  // The register is checked once on start: a wrong or old script address shows a warning instead of failing quietly.
+  const NEED_PROTOCOL = 10;
+  async function checkRegister() {
+    const C = window.AvrisCloud;
+    if (!C.enabled() || navigator.onLine === false) return;
+    let msg = '';
+    try {
+      const p = await C.ping();
+      if ((Number(p.protocol) || 1) < NEED_PROTOCOL) msg = `The AVRIS register script is an older version (${p.protocol || 1}; this app needs ${NEED_PROTOCOL}). Reports wait on this phone until it is updated. Tell ${MASTER_NAME}.`;
+    } catch (e) {
+      if (!(C.isNetwork(e) && navigator.onLine === false)) msg = `The app cannot reach the AVRIS register (${e.message}) Reports stay on this phone and upload once it is fixed. Tell ${MASTER_NAME}.`;
+    }
+    S.registerProblem = msg;
+    const b = $('#regwarn');
+    if (b) b.replaceWith(registerWarning());
+  }
+  function registerWarning() { return S.registerProblem ? h('div', { id: 'regwarn', class: 'notice warn' }, S.registerProblem) : h('i', { id: 'regwarn', hidden: true }); }
+  setTimeout(checkRegister, 3000);
   document.addEventListener('focusout', () => setTimeout(() => { if (S.dirtyRender && !typing() && S.screen === 'step') { S.dirtyRender = false; renderStep(true); } }, 80));
   window.addEventListener('unhandledrejection', (e) => { if (e.reason instanceof ApiError) { e.preventDefault(); } });
-  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch { /* optional */ }
+  // Ask the browser to keep this app's storage (reports, photos, the outbox) instead of clearing it when space is short.
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then((ok) => { OB.persisted = ok; }).catch(() => {}); } catch { /* optional */ }
   window.AvrisLocal.warm().catch(() => {});
   window.AvrisLocal.purgeTrash().catch(() => {});
   window.__avrisState = () => ({ R, S });   // read-only look at the current screen state, for automated tests

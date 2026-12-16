@@ -27,7 +27,7 @@
  * Never "New deployment": that makes a new URL and every phone stops saving.
  */
 
-const PROTOCOL = 9;   // 7: separate registers per type. 8: one master register built around client IDs. 9: client step in the app
+const PROTOCOL = 10;   // 7: separate registers per type. 8: one master register built around client IDs. 9: client step in the app. 10: resumable uploads, send IDs, daily health check
 const MASTER_NAME = 'AVRIS CHUGG Master Register';
 const MASTER_ID_DEFAULT = '1F9fmcnxBwYQcTvt4PdKpGIRQ91uEilrCAcv_pfHeMlo';   // used until the MASTER_ID script property is set
 const ROOT_NAME = 'AVRIS Visit Reports';
@@ -55,7 +55,7 @@ const REPORT_COLS = ['Submission ID', 'Client ID', 'Report type', 'Report number
 const NUMBER_COLS = ['Report no.', 'Seq', 'FY', 'Draft id', 'Issued at (IST)', 'Issued by', 'Folder id', 'Folder link'];
 const STAFF_COLS = ['Name', 'Role', 'Mobile', 'Email', 'Active'];
 const OUTBOX_COLS = ['Queued at (IST)', 'Channel', 'Report number', 'Client ID', 'To', 'Cc', 'Subject', 'Attachments', 'Status', 'Attempts',
-  'Last attempt (IST)', 'Error', 'Sent at (IST)', 'Sent by'];
+  'Last attempt (IST)', 'Error', 'Sent at (IST)', 'Sent by', 'Send ID'];
 const ERROR_COLS = ['Logged at (IST)', 'Source', 'Operation', 'Report number', 'Client ID', 'Submission ID', 'User', 'Device', 'Message', 'Details'];
 const FEEDBACK_COLS = ['Submitted at (IST)', 'Submitted by', 'Role', 'Screen', 'Report number', 'Message', 'Status', 'Reply', 'Replied at (IST)'];
 
@@ -114,6 +114,57 @@ function setup() {
   Logger.log('Drive folder: ' + root_().getUrl());
   Logger.log(catchUp());
   Logger.log('Emails left today: ' + MailApp.getRemainingDailyQuota());   // asks for the Send email permission
+  Logger.log(installHealthCheck());
+}
+
+// ------------------------------------------------------------------ daily health check
+/** Makes the daily check run every morning (about 7 am IST). Safe to run again: it never makes a second trigger. */
+function installHealthCheck() {
+  const have = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'dailyHealthCheck'; });
+  if (!have) ScriptApp.newTrigger('dailyHealthCheck').timeBased().everyDays(1).atHour(7).inTimezone(TZ).create();
+  return have ? 'Daily health check already set.' : 'Daily health check set for about 7 am every day.';
+}
+/** Tests what saving needs: the master register, the Drive folder (writing a file), Drive space and the email quota.
+ *  Emails the admins when something is wrong. If the script's own permission has expired this cannot run at all;
+ *  Google then emails the script owner (avrisservice@gmail.com) that the trigger failed. */
+function dailyHealthCheck() {
+  const bad = [], notes = [];
+  const check = function (what, fn) { try { const n = fn(); if (n) notes.push(what + ': ' + n); } catch (e) { bad.push(what + ': ' + (e && e.message || e)); } };
+  check('Master register', function () {
+    const m = master_();
+    ['Clients', 'Reports', 'Numbers'].forEach(function (n) { if (!tab_(m, n).col[n === 'Numbers' ? 'Report no.' : n === 'Clients' ? 'Client ID' : 'Report number']) throw new Error(n + ' tab has lost its key column'); });
+    return 'opens, ' + tab_(m, 'Reports').rows.length + ' reports';
+  });
+  check('Drive folder', function () {
+    const f = root_().createFile('health-check.txt', 'ok ' + stamp_(new Date()));
+    f.setTrashed(true);
+    return 'a test file was written';
+  });
+  check('Drive space', function () {
+    const used = DriveApp.getStorageUsed(), lim = DriveApp.getStorageLimit();
+    const pct = lim > 0 ? Math.round(used * 100 / lim) : 0;
+    if (lim > 0 && pct >= 95) throw new Error('Drive is ' + pct + '% full. Uploads will fail when it is full.');
+    return pct + '% used';
+  });
+  check('Email quota', function () {
+    const left = MailApp.getRemainingDailyQuota();
+    if (left < 10) throw new Error('only ' + left + ' emails left today');
+    return left + ' emails left today';
+  });
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('HEALTH_LAST', stamp_(new Date()) + ' ' + (bad.length ? 'PROBLEM: ' + bad.join('; ') : 'ok'));
+  if (bad.length) {
+    logError_('health check', 'dailyHealthCheck', '', '', bad.join('; '), 'script');
+    const to = [props.getProperty('ADMIN_EMAIL'), OWNER_EMAIL].filter(String).filter(function (a, i, arr) { return arr.indexOf(a) === i; }).join(',');
+    try {
+      MailApp.sendEmail({ to: to, subject: 'AVRIS visit report app: problem found by the daily check', name: EMAIL_FROM_NAME,
+        body: 'The daily check of the AVRIS visit report script found a problem. Reports may not reach the register until it is fixed.\n\n' +
+          bad.map(function (b) { return '- ' + b; }).join('\n') + '\n\nWorking:\n' + notes.map(function (b) { return '- ' + b; }).join('\n') +
+          '\n\nWhat to do: open the script as avrisservice@gmail.com and run setup once (it asks for permission again if it has expired). ' +
+          'For a full Drive, empty the trash or free space. For the email quota, wait until tomorrow. Reports wait on the phones and upload once this is fixed.' });
+    } catch (e) { /* the quota itself may be the problem: it is in the Errors tab */ }
+  }
+  return bad.length ? 'PROBLEM: ' + bad.join('; ') : 'ok: ' + notes.join('; ');
 }
 
 /** Copies every report from the three earlier registers that is not yet in the master. Safe to run again. */
@@ -248,9 +299,11 @@ function opBegin_(req) {
     } else if (folder.getName() !== want) {
       folder.setName(want);
     }
+    // Photos not in this upload are removed. Older apps send no list: then every photo is removed and sent again.
+    const keep = Array.isArray(req.keep) ? req.keep.map(fileName_) : null;
     const photos = childFolder_(folder, 'Photos');
     const old = photos.getFiles();
-    while (old.hasNext()) old.next().setTrashed(true);
+    while (old.hasNext()) { const f = old.next(); if (!keep || keep.indexOf(f.getName()) < 0) f.setTrashed(true); }
     return { ok: true, folder_url: folder.getUrl() };
   });
 }
@@ -259,6 +312,7 @@ function opBegin_(req) {
 function opFiles_(req) {
   const m = master_();
   const hit = numberRow_(tab_(m, 'Numbers'), req.number);
+  if (req.submission && String(req.submission).replace(/-/g, '') !== String(hit['Draft id'])) throw new Error('This file belongs to another report (Submission ID does not match).');
   const fid = String(hit['Folder id'] || '');
   if (!fid) throw new Error('The report folder does not exist yet.');
   const folder = DriveApp.getFolderById(fid);
@@ -307,7 +361,17 @@ function opRow_(req) {
 }
 
 /** Emails the report (PDF and Word attached). Subject and body are built by the app. */
+/** A repeat of an email already sent (same Send ID, after an answer was lost) is not sent again. */
+function alreadySent_(req) {
+  const id = String(req.send_id || '');
+  if (!id) return null;
+  const hit = tab_(master_(), 'Outbox').rows.filter(function (r) { return String(r['Send ID']) === id && r['Status'] === 'Sent'; })[0];
+  return hit ? { ok: true, repeat: true, sent_to: String(hit['To']).split(/,\s*/), cc: String(hit['Cc']).split(/,\s*/).filter(String), remaining: MailApp.getRemainingDailyQuota() } : null;
+}
+
 function opEmail_(req) {
+  const again = alreadySent_(req);
+  if (again) return again;
   const to = recipients_(req.to, true);
   if (!to.length) throw new Error('Add at least one email address.');
   if (to.length > 20) throw new Error('Send to 20 people or fewer at a time.');
@@ -324,6 +388,8 @@ function opEmail_(req) {
 
 /** Emails the approval notice (customer copy attached) to the customer and anyone else in Sent to. */
 function opNotify_(req) {
+  const again = alreadySent_(req);
+  if (again) return again;
   const list = recipients_(Array.isArray(req.to) ? req.to : String(req.to || '').split(/[,;\s]+/), false);
   if (!list.length) throw new Error('No email address to send to.');
   if (list.length > 15) throw new Error('Too many addresses.');
@@ -745,8 +811,10 @@ function upsertObj_(t, key, val, obj) {
   if (hit) { setCells_(t, hit._row, obj); return hit._row; }
   return appendObj_(t, obj);
 }
+const CELL_MAX = 45000;   // Sheets refuses more than 50,000 characters in a cell; the full report is in report data.json
 function value_(t, k, v) {
   if (v === undefined || v === null) return '';
+  if (typeof v === 'string' && v.length > CELL_MAX) v = v.slice(0, CELL_MAX) + ' [cut: the full text is in report data.json]';
   if (v instanceof Date) return v;
   if ((DATE_COLS[t.name] || []).indexOf(k) >= 0) return date_(v) || String(v);
   if (t.numeric.indexOf(k) >= 0) { const n = Number(String(v).replace(/,/g, '')); return String(v) !== '' && isFinite(n) ? n : String(v); }
@@ -830,7 +898,7 @@ function logOutbox_(req, to, cc, subject, blobs) {
       const now = stamp_(new Date());
       appendObj_(tab_(m, 'Outbox'), { 'Queued at (IST)': now, 'Channel': 'Email', 'Report number': String(req.number || ''), 'Client ID': cid,
         'To': to.join(', '), 'Cc': cc.join(', '), 'Subject': subject, 'Attachments': blobs.map(function (b) { return b.getName(); }).join(', '),
-        'Status': 'Sent', 'Attempts': '1', 'Last attempt (IST)': now, 'Sent at (IST)': now, 'Sent by': clean_(req.by, 60) });
+        'Status': 'Sent', 'Attempts': '1', 'Last attempt (IST)': now, 'Sent at (IST)': now, 'Sent by': clean_(req.by, 60), 'Send ID': String(req.send_id || '') });
     });
   } catch (e) { /* the email went; a log failure must not report it as failed */ }
 }

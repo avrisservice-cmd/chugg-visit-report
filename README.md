@@ -193,3 +193,7 @@ The three register spreadsheets are replaced by one, **AVRIS CHUGG Master Regist
 ## Client step (16 December 2026, protocol 9)
 
 Every new report starts with **Which client?** (search by client ID, name or mobile, also offline), fills in what is known about the client and its earlier reports, and shows **Previous visits**. A client not in the list is added as Provisional on the spot and Bharath V is emailed to approve it. The master login has a **Clients** screen to approve, edit, merge and add clients. Code: `showClientPick`, `reportClientBox`, `showAdminClients` in `src/app.js`; the client cache, offline queue and prefill (`refreshClients`, `newClient`, `prefill`, `attachClient`) in `src/local.js`; `opClients_`, `opClientNew_`, `opClientUpdate_` in `cloud/Code.gs`. Set-up: `cloud/SETUP.md`, step 11.
+
+## Upload reliability (16 December 2026, protocol 10)
+
+Generate works offline (the report waits for its number in the outbox), uploads resume file by file after a closed tab, repeats never make duplicate rows or emails, a **Waiting to upload (n)** badge shows what is still on the phone, the app checks the script version on start, and a daily trigger checks Drive, Sheets and the email quota. Details: `cloud/SETUP.md`, step 12. Code: `issueNumber`, `cloudSave`, `outbox` in `src/local.js`; `paintOutbox`, `checkRegister` in `src/app.js`; `alreadySent_`, `dailyHealthCheck` in `cloud/Code.gs`.

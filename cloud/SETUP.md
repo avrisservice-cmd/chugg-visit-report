@@ -179,3 +179,30 @@ What changes:
 - The client list is kept on the phone, so search works offline. It refreshes when the app opens, when the internet
   returns and every 15 minutes.
 - Browser test with the fake script and made-up data: `python3 build.py && python3 cloud/test/browser_clients.py`.
+
+## 12. Upload reliability (December 2026, protocol 10)
+
+1. Paste the new `cloud/Code.gs`, Save, pick `setup` and press **Run**. Google asks for one more permission
+   ("allow this application to run when you are not present"): it is for the daily check. Allow it.
+   The log says "Daily health check set for about 7 am every day".
+2. **Deploy, Manage deployments**, the pencil, **New version**, **Deploy**.
+3. Publish the app (merge the branch). The app checks on start that the script is version 10 or later and warns on Home if not.
+
+What changes:
+- **Generate works without internet.** The report is completed on the phone and waits in the outbox. When the phone is
+  online it gets its number and uploads by itself (when the app opens, when the internet returns, and every minute while
+  it is open). Sending to the customer waits until the number is issued.
+- A **Waiting to upload (n)** badge at the top shows anything not yet in the register. Tap it for details, Upload now
+  and Download backup. Closing the app while something is waiting asks for confirmation.
+- Upload order: the register row first (small), then each file in its own request with the report's Submission ID,
+  then the row again with the links. Files already uploaded are skipped after a closed tab or a lost connection.
+- Photos are stored at 1600 px on the long side, JPEG quality 0.7 (about 100 to 450 KB each).
+- A customer email whose answer was lost is never sent twice: each send carries a Send ID, and the script answers a repeat
+  with the earlier result (column **Send ID** in Outbox).
+- Text longer than 45,000 characters is cut in the sheet with a note; the full report is always in `report data.json`.
+- **Daily check** (`dailyHealthCheck`, about 7 am): opens the master register, writes a test file to the Drive folder,
+  checks Drive space (warns at 95%) and the email quota (warns under 10). Problems are emailed to `ADMIN_EMAIL` and
+  avrisservice@gmail.com and logged in **Errors**. If the script's permission itself has expired, the check cannot run;
+  Google then emails avrisservice@gmail.com that the trigger failed. Run `setup` again to renew the permission.
+- Tests: `node cloud/test/run.js` (script) and `python3 cloud/test/browser_reliability.py` (airplane mode, closed tab,
+  lost answers, 20 photos, two phones), made-up data only.

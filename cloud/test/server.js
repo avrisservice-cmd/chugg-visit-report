@@ -42,7 +42,14 @@ ss.sheets.forEach((s) => { s.maxCols = Math.max(s.maxCols, 70); });
 cl.maxCols = 27;
 Object.assign(env._props, { ACCESS_KEY: KEY, ADMIN_PASSWORD: PW, MASTER_ID: ss.getId(), ADMIN_EMAIL: 'admin@example.com', APP_URL: 'https://example.invalid/', TEST_MODE: '1' });
 
-const state = () => ({ sheets: Object.fromEntries(ss.sheets.map((s) => [s.name, s.objects()])), mail: env._mail.map((m) => ({ to: m.to, subject: m.subject })) });
+const log = [];
+const drive = () => ss.getSheetByName('Numbers').objects().filter((n) => n['Folder id']).map((n) => {
+  const f = env._Drive.folders[n['Folder id']];
+  const ls = (fo) => fo.files.filter((x) => !x.trashed).map((x) => ({ name: x.name, size: (x.blob.bytes || []).length }));
+  const ph = f.folders.find((x) => x.name === 'Photos');
+  return { number: n['Report no.'], files: ls(f), photos: ph ? ls(ph) : [] };
+});
+const state = () => ({ sheets: Object.fromEntries(ss.sheets.map((s) => [s.name, s.objects()])), mail: env._mail.map((m) => ({ to: m.to, subject: m.subject })), log, drive: drive() });
 const port = Number(process.argv[2] || 8765);
 http.createServer((req, res) => {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' };
@@ -52,8 +59,10 @@ http.createServer((req, res) => {
   req.on('data', (c) => { body += c; });
   req.on('end', () => {
     vm.runInContext('MASTER_ = null', ctx);
-    let out;
+    let out, op = '', number = '';
+    try { const j = JSON.parse(body); op = j.op; number = j.number || ''; } catch { /* not JSON */ }
     try { out = ctx.doPost({ postData: { contents: body } }).s; } catch (e) { out = JSON.stringify({ ok: false, error: 'server: ' + e.message }); }
+    log.push({ op, number, bytes: Buffer.byteLength(body), ok: /"ok":true/.test(out) });
     res.writeHead(200, cors); res.end(out);
   });
 }).listen(port, '127.0.0.1', () => console.log('fake script on', port));
