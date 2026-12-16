@@ -304,7 +304,7 @@
     if (rec.client && isTemp(rec.client.id)) {
       await flushClientQueue(false);
       rec = await enqueue(() => getRec(id));
-      if (isTemp(rec.client.id)) throw fail('The new client is not sent yet.', 502);
+      if (isTemp(rec.client.id)) throw fail('The new customer is not sent yet.', 502);
     }
     const type = isInst(rec) ? 'inst' : isPost(rec) ? 'post' : 'pre';
     const issued = await cl.call('issue', { draft: rec.id, by: rec.sent_by || rec.updated_by || '', type, client_id: rec.client ? rec.client.id : undefined }, 25000);
@@ -604,7 +604,7 @@
       const r = await cl.call('client_new', { client: item.fields, ref: item.ref, by: item.by, report_type: item.report_type }, 45000);
       const swap = async () => {
         for (const rec of await allRecs()) {
-          if (rec.client && rec.client.id === item.temp) { rec.client = { ...rec.client, id: r.client_id, status: r.status || 'Provisional' }; logEvent(rec, item.by, 'client sent', r.client_id); await putRec(rec); }
+          if (rec.client && rec.client.id === item.temp) { rec.client = { ...rec.client, id: r.client_id, status: r.status || 'Provisional' }; logEvent(rec, item.by, 'customer sent', r.client_id); await putRec(rec); }
         }
         const rest = (await clientQueue()).filter((x) => x.ref !== item.ref);
         await putKv(CL_QUEUE, rest);
@@ -704,7 +704,7 @@
   async function attachClient(rec, id, who) {
     const { list } = await knownClients();
     const c = resolveClient(list, id);
-    if (!c) throw fail('That client is not in the list on this device. Refresh the client list and try again.', 404);
+    if (!c) throw fail('That customer is not in the list on this device. Refresh the customer list and try again.', 404);
     const visits = await clientVisits(c.id);
     const fields = prefill(typeOf(rec), c, visits);
     const done = [];
@@ -721,7 +721,7 @@
     const f = body && body.client ? body.client : {};
     const fields = {};
     for (const k of ['name', 'site', 'address', 'city', 'contact', 'designation', 'mobile', 'email', 'size']) fields[k] = String(f[k] || '').trim().slice(0, k === 'address' ? 400 : 120);
-    if (!fields.name) throw fail('Type the client name.', 400);
+    if (!fields.name) throw fail('Type the customer name.', 400);
     fields.mobile = digits(fields.mobile).slice(-10);
     fields.email = fields.email.toLowerCase();
     if (fields.email && !EMAIL_RE.test(fields.email)) throw fail(`"${fields.email}" is not an email address.`, 400);
@@ -801,7 +801,7 @@
     if ((m = /^\/api\/clients\/((?:AVC|NEW)-[A-Z0-9]+)$/.exec(p)) && method === 'GET') {
       const { list } = await knownClients();
       const c = resolveClient(list, m[1]);
-      if (!c) return E('That client is not in the list on this device. Refresh the client list.', 404);
+      if (!c) return E('That customer is not in the list on this device. Refresh the customer list.', 404);
       return J({ client: c, asked: m[1], visits: await clientVisits(c.id) });
     }
     if ((m = /^\/api\/reports\/([a-f0-9]+)\/client$/.exec(p)) && method === 'PUT') {
@@ -922,7 +922,7 @@
         if (tidied.changed.length) { rec.data = tidied.data; logEvent(rec, who, 'capitalisation tidied', tidied.changed.join(', ')); }
         const d = await pyJson('derive', [dataOf(rec), photosOf(rec)]);
         if (d.missing.length) return E('Some required details are still missing.', 400, { missing: d.missing });
-        if (!(rec.client && rec.client.id)) return E('Pick the client for this report first.', 409, { client: true });
+        if (!(rec.client && rec.client.id)) return E('Pick the customer for this report first.', 409, { client: true });
         rec.sent_by = who;
         if (window.AvrisCloud.enabled()) {
           // Generate never waits on the network for long. Online, the number is issued now. Offline, or when the
@@ -933,7 +933,7 @@
             else {
               try {
                 if (isTemp(rec.client.id)) { await flushClientQueue(true); rec.client = (await getRec(rec.id)).client; }
-                if (isTemp(rec.client.id)) throw new Error('The new client is not sent yet.');
+                if (isTemp(rec.client.id)) throw new Error('The new customer is not sent yet.');
                 issued = await window.AvrisCloud.call('issue', { draft: rec.id, by: who, type: isInst(rec) ? 'inst' : isPost(rec) ? 'post' : 'pre', client_id: rec.client.id }, 25000);
                 if (isInst(rec) && String(issued.number).indexOf('Avris/CHUGG/I.R/') !== 0) return E('The Google script gave a number that is not an installation number. Update the script (cloud/SETUP.md, step 8).', 502);
               } catch (e) { why = e.message; }
@@ -1108,7 +1108,7 @@
     }
     if (path === '/api/clients' && String(method).toUpperCase() === 'POST') {
       try { return J(await newClient(body || {}, (who || 'Someone').trim() || 'Someone'), 201); }
-      catch (e) { return E(e && e.message ? e.message : 'Could not add the client.', (e && e.status) || 502); }
+      catch (e) { return E(e && e.message ? e.message : 'Could not add the customer.', (e && e.status) || 502); }
     }
     if (path === '/api/feedback' && String(method).toUpperCase() === 'POST') {
       try { return J(await sendFeedback(body || {}), 201); }
@@ -1116,7 +1116,7 @@
     }
     if (path === '/api/clients/refresh' && String(method).toUpperCase() === 'POST') {
       try { const r = await refreshClients(); return J({ refreshed: !!r, at: r ? r.at : '' }); }
-      catch (e) { return E(e && e.message ? e.message : 'Could not refresh the client list.', 502); }
+      catch (e) { return E(e && e.message ? e.message : 'Could not refresh the customer list.', 502); }
     }
     const run = async () => {
       try { return await route(method, path, body, who); }

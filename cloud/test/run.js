@@ -67,14 +67,33 @@ const generate = (w, type, d, row, extra = {}) => {
   return { number: iss.number, client: r.client_id };
 };
 
-test('ping reports protocol 12 and the master sheet', () => {
+test('ping reports protocol 13 and the master sheet', () => {
   const w = world();
   const p = w.ok('ping');
-  assert.strictEqual(p.protocol, 12);
+  assert.strictEqual(p.protocol, 13);
   assert.strictEqual(p.sheet_url, w.ss.getUrl());
-  ['Client View', 'Staff', 'Outbox', 'Errors', 'Feedback', 'S.A details', 'INST details', 'P.I details', 'Hour metre readings'].forEach((n) => {
-    if (n !== 'Client View') assert.ok(w.sheet(n), n + ' tab made');
-  });
+  ['Staff', 'Outbox', 'Errors', 'Feedback', 'S.A details', 'INST details', 'P.I details', 'Hour metre readings'].forEach((n) => assert.ok(w.sheet(n), n + ' tab made'));
+});
+
+test('first request after version 13: Client becomes Customer in tabs, headers and the view; rows and formulas stay', () => {
+  const w = world();
+  const view = w.ss.insertSheet('Client View');
+  view.data.push(['Client ID', 'AVC-0001'], ['Pick a client ID in the yellow box. Merged clients show the reports of every client merged into them.'], ['Client name', '']);
+  view.formulas['3,2'] = '=XLOOKUP($B$1, Clients!$A$2:$A, Clients!C$2:C)';
+  const before = w.ss.getSheetByName('Clients').data.slice(1).map((r) => r.join('|'));
+  w.ok('ping');
+  assert.strictEqual(w.ss.getSheetByName('Clients'), null, 'no Clients tab is left or made again');
+  const cu = w.sheet('Customers');
+  assert.deepStrictEqual(cu.data[0].slice(0, 3), ['Customer ID', 'Status', 'Customer name']);
+  assert.deepStrictEqual(cu.data.slice(1).map((r) => r.join('|')), before, 'every customer row unchanged');
+  assert.ok(Object.keys(cu.formulas).length >= 6, 'summary formula headers kept');
+  assert.strictEqual(w.sheet('Reports').data[0][1], 'Customer ID');
+  const v = w.sheet('Customer View');
+  assert.strictEqual(v.data[0][0], 'Customer ID'); assert.strictEqual(v.data[0][1], 'AVC-0001', 'the picked ID is kept');
+  assert.strictEqual(v.data[1][0], 'Pick a customer ID in the yellow box. Merged customers show the reports of every customer merged into them.');
+  assert.strictEqual(v.data[2][0], 'Customer name');
+  w.ok('ping');   // again: nothing changes, nothing breaks
+  assert.strictEqual(w.ss.sheets.filter((x) => /Customer/.test(x.name)).length, 2);
 });
 
 test('wrong key and wrong master password are refused', () => {
@@ -128,11 +147,11 @@ test('same name but another mobile makes a new Provisional client; never merges 
   const w = world();
   const g = generate(w, 'post', draft(21), { Customer: 'TEST Beta Hotel', 'Customer mobile': '9111111111', 'Approved by (customer)': 'TEST Ravi, Chef' });
   assert.strictEqual(g.client, 'AVC-0004');
-  const c = w.sheet('Clients').objects().find((x) => x['Client ID'] === 'AVC-0004');
+  const c = w.sheet('Customers').objects().find((x) => x['Customer ID'] === 'AVC-0004');
   assert.strictEqual(c.Status, 'Provisional');
   assert.strictEqual(c['Contact person'], 'TEST Ravi');
   assert.strictEqual(c.Designation, 'Chef');
-  assert.match(c.Notes, /no client matched/);
+  assert.match(c.Notes, /no customer matched/);
   const g2 = generate(w, 'post', draft(22), { Customer: 'TEST Somebody Else', 'Customer mobile': '9000000001' });
   assert.strictEqual(g2.client, 'AVC-0005');
 });
@@ -142,11 +161,11 @@ test('client IDs are sequential, never reused after a row is deleted', () => {
   const a = w.ok('client_new', { client: { name: 'TEST New One', mobile: '9222222222' }, by: 'TEST Tech' }).client_id;
   const b = w.ok('client_new', { client: { name: 'TEST New Two' }, by: 'TEST Tech' }).client_id;
   assert.deepStrictEqual([a, b], ['AVC-0004', 'AVC-0005']);
-  const cl = w.sheet('Clients');
+  const cl = w.sheet('Customers');
   cl.data = cl.data.filter((r) => r[0] !== 'AVC-0005');   // someone deletes the row by hand
   assert.strictEqual(w.ok('client_new', { client: { name: 'TEST New Three' } }).client_id, 'AVC-0006');
-  assert.strictEqual(cl.objects().find((x) => x['Client ID'] === a).Status, 'Provisional');
-  assert.match(w.call('client_new', { client: { name: '' } }).error, /client name/);
+  assert.strictEqual(cl.objects().find((x) => x['Customer ID'] === a).Status, 'Provisional');
+  assert.match(w.call('client_new', { client: { name: '' } }).error, /customer name/);
 });
 
 test('a report given a client ID uses it; a merged ID resolves to the survivor', () => {
@@ -154,20 +173,20 @@ test('a report given a client ID uses it; a merged ID resolves to the survivor',
   assert.match(w.call('client_merge', { password: 'bad', from: 'AVC-0003', into: 'AVC-0001' }).error, /Wrong master password/);
   w.ok('client_merge', { password: PW, from: 'AVC-0003', into: 'AVC-0001' });
   w.ok('client_merge', { password: PW, from: 'AVC-0001', into: 'AVC-0002' });   // chain: 0003 must now point to 0002
-  const cl = w.sheet('Clients').objects();
-  assert.strictEqual(cl.find((x) => x['Client ID'] === 'AVC-0003')['Merged into'], 'AVC-0002');
-  assert.strictEqual(cl.find((x) => x['Client ID'] === 'AVC-0001').Status, 'Merged');
+  const cl = w.sheet('Customers').objects();
+  assert.strictEqual(cl.find((x) => x['Customer ID'] === 'AVC-0003')['Merged into'], 'AVC-0002');
+  assert.strictEqual(cl.find((x) => x['Customer ID'] === 'AVC-0001').Status, 'Merged');
   const g = generate(w, 'pre', draft(30), { Customer: 'Anything', 'Customer mobile': '1' }, { client_id: 'AVC-0003' });
   assert.strictEqual(g.client, 'AVC-0002');
   assert.strictEqual(w.ok('clients').clients.find((c) => c.id === 'AVC-0001').merged_into, 'AVC-0002', 'merged clients carry their pointer');
-  assert.match(w.call('issue', { draft: draft(31), type: 'pre', client_id: 'AVC-9999' }).error, /no client AVC-9999/);
+  assert.match(w.call('issue', { draft: draft(31), type: 'pre', client_id: 'AVC-9999' }).error, /no customer AVC-9999/);
 });
 
 test('approve sets Active, approver and date', () => {
   const w = world();
   const id = w.ok('client_new', { client: { name: 'TEST To Approve' } }).client_id;
   w.ok('client_approve', { password: PW, client_id: id });
-  const c = w.sheet('Clients').objects().find((x) => x['Client ID'] === id);
+  const c = w.sheet('Customers').objects().find((x) => x['Customer ID'] === id);
   assert.strictEqual(c.Status, 'Active');
   assert.strictEqual(c['Approved by'], 'Bharath V');
 });
@@ -175,17 +194,18 @@ test('approve sets Active, approver and date', () => {
 test('writes follow the header names after columns are moved by hand', () => {
   const w = world();
   w.sheet('Reports').moveColumn(4, 1);   // Report number becomes column A
-  w.sheet('Clients').moveColumn(3, 6);   // Client name moved right
+  w.ok('ping');   // the first request renames Clients to Customers
+  w.sheet('Customers').moveColumn(3, 6);   // Customer name moved right
   const g = generate(w, 'post', draft(40), { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001' });
   assert.strictEqual(g.client, 'AVC-0001');
   const r = w.sheet('Reports').objects().find((x) => x['Report number'] === g.number);
-  assert.strictEqual(r['Client ID'], 'AVC-0001');
+  assert.strictEqual(r['Customer ID'], 'AVC-0001');
   assert.strictEqual(r['Report type'], 'P.I');
   const id = w.ok('client_new', { client: { name: 'TEST After Move' } }).client_id;
-  assert.strictEqual(w.sheet('Clients').objects().find((x) => x['Client ID'] === id)['Client name'], 'TEST After Move');
+  assert.strictEqual(w.sheet('Customers').objects().find((x) => x['Customer ID'] === id)['Customer name'], 'TEST After Move');
 });
 
-test('the Clients formula columns are never written (the mock throws if they are)', () => {
+test('the Customers formula columns are never written (the mock throws if they are)', () => {
   const w = world();
   w.ok('client_new', { client: { name: 'TEST Formula Guard' } });
   generate(w, 'post', draft(50), { Customer: 'TEST Formula Guard', 'Customer mobile': '9333333333' });
@@ -198,7 +218,7 @@ test('regenerating a report updates its row instead of adding one, and Void is k
   const rows = w.sheet('Reports').objects().filter((x) => x['Report number'] === g.number);
   assert.strictEqual(rows.length, 1);
   assert.strictEqual(rows[0].Status, 'Void');
-  assert.strictEqual(rows[0]['Client ID'], 'AVC-0001');
+  assert.strictEqual(rows[0]['Customer ID'], 'AVC-0001');
 });
 
 test('hour metre row is written for post-installation reports', () => {
@@ -216,7 +236,7 @@ test('emails are logged in Outbox with the client ID; CRM always in Cc', () => {
   w.ok('notify', { to: ['customer@example.com'], subject: 'TEST', number: g.number, by: 'TEST Tech', attachments: [{ name: 'a.pdf', b64: 'AA==' }] });
   assert.strictEqual(w.env._mail[0].cc, 'service@avristech.com');
   const o = w.sheet('Outbox').objects().pop();
-  assert.strictEqual(o['Client ID'], 'AVC-0001');
+  assert.strictEqual(o['Customer ID'], 'AVC-0001');
   assert.strictEqual(o.Status, 'Sent');
 });
 
@@ -231,7 +251,7 @@ test('catchUp copies reports from the old registers once, mapped to their client
   w.ctx.catchUp(); vm.runInContext('MASTER_ = null', w.ctx); w.ctx.catchUp();
   const r = w.sheet('Reports').objects().filter((x) => x['Report number'] === 'Avris/CHUGG/P.I/002/26-27');
   assert.strictEqual(r.length, 1);
-  assert.strictEqual(r[0]['Client ID'], 'AVC-0002');
+  assert.strictEqual(r[0]['Customer ID'], 'AVC-0002');
   assert.strictEqual(r[0]['WhatsApp status'], 'Sent 12/12/2026 to +919000000002');
   assert.strictEqual(r[0]['Submission ID'], 'bbbbbbbb-0000-4000-8000-00000000000b');
   assert.strictEqual(w.sheet('Numbers').objects().filter((x) => x['Report no.'] === 'Avris/CHUGG/P.I/002/26-27').length, 1);
@@ -243,7 +263,7 @@ test('admin list carries every report with its client ID', () => {
   const w = world();
   const g = generate(w, 'post', draft(95), { Customer: 'TEST Alpha School', 'Customer mobile': '9000000001' });
   const l = w.ok('admin_list', { password: PW });
-  assert.strictEqual(l.rows.find((x) => x['Report no.'] === g.number)['Client ID'], 'AVC-0001');
+  assert.strictEqual(l.rows.find((x) => x['Report no.'] === g.number)['Customer ID'], 'AVC-0001');
 });
 
 test('a provisional client is made once per ref, and Bharath is emailed with the approval link', () => {
@@ -254,12 +274,12 @@ test('a provisional client is made once per ref, and Bharath is emailed with the
   const a = w.ok('client_new', body), b = w.ok('client_new', body);
   assert.strictEqual(a.client_id, b.client_id);
   assert.strictEqual(a.status, 'Provisional');
-  assert.strictEqual(w.sheet('Clients').objects().filter((c) => c['Client name'] === 'TEST Offline Kitchen').length, 1);
+  assert.strictEqual(w.sheet('Customers').objects().filter((c) => c['Customer name'] === 'TEST Offline Kitchen').length, 1);
   assert.strictEqual(w.env._mail.length, 1, 'one email, not two');
   assert.strictEqual(w.env._mail[0].to, 'avrisservice@gmail.com', 'ADMIN_ALERT_EMAILS is empty in GitHub: the script owner gets it');
   assert.match(w.env._mail[0].htmlBody, /#\/admin\/clients\/AVC-0004/);
   assert.match(w.env._mail[0].body, /range=A5/);
-  const c = w.sheet('Clients').objects().find((x) => x['Client ID'] === a.client_id);
+  const c = w.sheet('Customers').objects().find((x) => x['Customer ID'] === a.client_id);
   assert.strictEqual(c.Mobile, '9444444444');
   assert.strictEqual(c.Email, 'kitchen@example.com');
   assert.match(w.call('client_new', { client: { name: 'TEST Bad', email: 'nope' } }).error, /not an email/);
@@ -270,14 +290,14 @@ test('the master login adds Active clients and edits; employees cannot edit', ()
   const a = w.ok('client_new', { client: { name: 'TEST Direct Add', installed: '05/11/2024' }, password: PW });
   assert.strictEqual(a.status, 'Active');
   assert.strictEqual(w.env._mail.length, 0, 'no approval email for the master');
-  const c = w.sheet('Clients').objects().find((x) => x['Client ID'] === a.client_id);
+  const c = w.sheet('Customers').objects().find((x) => x['Customer ID'] === a.client_id);
   assert.strictEqual(c['Approved by'], 'Bharath V');
   assert.ok(c['Installed on'] instanceof Date || typeof c['Installed on'] === 'object', 'installed on stored as a date');
   assert.match(w.call('client_update', { client_id: 'AVC-0001', client: { name: 'Hacked' } }).error, /master password/);
   w.ok('client_update', { password: PW, client_id: 'AVC-0001', client: { city: 'Coimbatore', mobile: '9000000009' } });
-  const e = w.sheet('Clients').objects().find((x) => x['Client ID'] === 'AVC-0001');
+  const e = w.sheet('Customers').objects().find((x) => x['Customer ID'] === 'AVC-0001');
   assert.strictEqual(e.City, 'Coimbatore');
-  assert.strictEqual(e['Client name'], 'TEST Alpha School', 'fields not sent stay as they were');
+  assert.strictEqual(e['Customer name'], 'TEST Alpha School', 'fields not sent stay as they were');
   assert.match(w.call('client_update', { password: PW, client_id: 'AVC-0001', client: { name: '' } }).error, /cannot be empty/);
   assert.match(w.call('client_new', { client: { name: 'TEST X' }, password: 'wrong' }).error, /Wrong master password/);
 });
@@ -393,7 +413,7 @@ test('a Drive failure is logged and alerted once per 10 minutes; a refused reque
   let e = errs[errs.length - 1];
   assert.strictEqual(e.Operation, 'save a photo to Drive (Photo 01.jpg)');
   assert.strictEqual(e['Report number'], iss.number); assert.strictEqual(e.User, 'TEST Tech'); assert.strictEqual(e['App version'], '2026.12.16-test');
-  assert.strictEqual(e['Client ID'], 'AVC-0001'); assert.strictEqual(e.Alert, 'emailed');
+  assert.strictEqual(e['Customer ID'], 'AVC-0001'); assert.strictEqual(e.Alert, 'emailed');
   assert.strictEqual(errs.filter((x) => /quota exceeded/.test(x.Message)).length, 1, 'logged once, not twice (guard and request)');
   assert.strictEqual(w.env._mail.length, 1);
   assert.match(w.env._mail[0].subject, /AVRIS app failure: save a photo/);

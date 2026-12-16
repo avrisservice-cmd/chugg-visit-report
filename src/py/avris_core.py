@@ -70,7 +70,7 @@ PREFIXES = {PRE: "Avris/CHUGG/S.A/", POST: "Avris/CHUGG/P.I/", INST: "Avris/CHUG
 DESIGNATIONS = ["Owner", "Manager", "Chef", "Facility manager", "Admin", "Purchase", "Supervisor"]
 EXISTING_OPTS = ["Municipal collection", "Private vendor", "Composting on site", "Biogas plant",
                  "Pig farm / animal feed", "Open dumping", "Burning"]
-WASTE_HOW_OPTS = ["Weighed on site", "Client-stated", "Counted bins", "Kitchen records"]
+WASTE_HOW_OPTS = ["Weighed on site", "Customer-stated", "Counted bins", "Kitchen records"]
 ROUTE_OPTS = ["Level", "Ramp", "Steps", "Lift", "Narrow passage", "Trolley possible"]
 WHEN_OPTS = ["This week", "Within 2 weeks", "Within a month"]
 INSTALL_LOCATIONS = ["Kitchen backyard", "Basement", "Terrace", "Service area", "Parking area"]
@@ -1285,7 +1285,8 @@ def existing_line(r):
 
 
 def waste_how_line(r):
-    return pick_line([r["waste_how_pick"]] if r.get("waste_how_pick") else [], r.get("waste_how"))
+    pick = {"Client-stated": "Customer-stated"}.get(r.get("waste_how_pick"), r.get("waste_how_pick"))   # drafts made before the rename
+    return pick_line([pick] if pick else [], r.get("waste_how"))
 
 
 def peak_line(r):

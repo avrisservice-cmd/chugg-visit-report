@@ -85,7 +85,7 @@ try:
         ok(True, "offline search works from the cached client list")
         pg.fill(".cl-search", "TEST Delta Foods")
         pg.wait_for_selector("p.empty")
-        pg.click("button:has-text('+ Add a new client')")
+        pg.click("button:has-text('+ Add a new customer')")
         pg.fill(".modal input >> nth=0", "TEST Delta Foods")
         pg.fill(".modal input[type='tel']", "9555555555")
         pg.click(".modal .btn.primary")
@@ -96,25 +96,25 @@ try:
         R = pg.evaluate("window.__avrisState().R")
         ok(R["client"]["id"].startswith("NEW-") and R["customer"] == "TEST Delta Foods", "offline provisional client used straight away")
         delta = R["id"]
-        ok(not any(c["Client name"] == "TEST Delta Foods" for c in state()["sheets"]["Clients"]), "nothing sent while offline")
+        ok(not any(c["Customer name"] == "TEST Delta Foods" for c in state()["sheets"]["Customers"]), "nothing sent while offline")
 
         # 3. back online: the client is sent once, the report gets the real AVC ID, Bharath is emailed
         ctx.set_offline(False)
         pg.evaluate("window.dispatchEvent(new Event('online'))")
         pg.wait_for_timeout(4000)
         st = state()
-        rows = [c for c in st["sheets"]["Clients"] if c["Client name"] == "TEST Delta Foods"]
+        rows = [c for c in st["sheets"]["Customers"] if c["Customer name"] == "TEST Delta Foods"]
         ok(len(rows) == 1 and rows[0]["Status"] == "Provisional" and rows[0]["Created by"] == "TEST Tech", "queued client sent once, as Provisional")
-        ok(any(m["to"] == "avrisservice@gmail.com" and rows[0]["Client ID"] in m["subject"] for m in st["mail"]), "admins emailed to approve it (ADMIN_ALERT_EMAILS; the owner while it is empty)")
+        ok(any(m["to"] == "avrisservice@gmail.com" and rows[0]["Customer ID"] in m["subject"] for m in st["mail"]), "admins emailed to approve it (ADMIN_ALERT_EMAILS; the owner while it is empty)")
         rec = pg.evaluate(f"window.AvrisLocal.request('GET','/api/reports/{delta}').then(r=>r.json())")
-        ok(rec["report"]["client"]["id"] == rows[0]["Client ID"], "the report now carries the real client ID")
-        new_id = rows[0]["Client ID"]
+        ok(rec["report"]["client"]["id"] == rows[0]["Customer ID"], "the report now carries the real client ID")
+        new_id = rows[0]["Customer ID"]
 
         # 4. a draft without a client cannot be generated; the app sends the person to pick one
         r = pg.evaluate("window.AvrisLocal.request('POST','/api/reports',{report_type:'Pre-installation'},'TEST Tech').then(r=>r.json())")
         ok(r["report"]["client"] is None, "an old-style draft has no client")
         pg.goto(URL + f"#/r/{r['report']['id']}/1")
-        pg.wait_for_selector("text=This report has no client yet")
+        pg.wait_for_selector("text=This report has no customer yet")
         ok(True, "step 1 asks for the client")
 
         # 5. master login: the Clients screen approves the provisional client and edits it
@@ -124,13 +124,13 @@ try:
         pg.fill(".modal label:has(span.label:text-is('CITY')) input", "Erode")
         pg.click(".modal button:has-text('Save and approve')")
         pg.wait_for_timeout(2500)
-        c = [x for x in state()["sheets"]["Clients"] if x["Client ID"] == new_id][0]
+        c = [x for x in state()["sheets"]["Customers"] if x["Customer ID"] == new_id][0]
         ok(c["Status"] == "Active" and c["City"] == "Erode" and c["Approved by"] == "Bharath V", "master approved and edited the client: " + repr(c))
-        pg.click("button:has-text('+ Add a client')")
+        pg.click("button:has-text('+ Add a customer')")
         pg.fill(".modal input >> nth=0", "TEST Epsilon Foods")
-        pg.click(".modal button:has-text('Add client')")
+        pg.click(".modal button:has-text('Add customer')")
         pg.wait_for_timeout(2500)
-        c = [x for x in state()["sheets"]["Clients"] if x["Client name"] == "TEST Epsilon Foods"][0]
+        c = [x for x in state()["sheets"]["Customers"] if x["Customer name"] == "TEST Epsilon Foods"][0]
         ok(c["Status"] == "Active", "master adds an Active client directly")
         pg.screenshot(path="/tmp/admin_clients.png")
 
@@ -148,7 +148,7 @@ try:
         pg.wait_for_timeout(8000)
         st = state()
         rep = [x for x in st["sheets"]["Reports"] if x["Report number"] == "Avris/CHUGG/P.I/002/26-27"]
-        ok(len(rep) == 1 and rep[0]["Client ID"] == "AVC-0002" and rep[0]["Status"] == "Completed", "generated report saved with its client ID")
+        ok(len(rep) == 1 and rep[0]["Customer ID"] == "AVC-0002" and rep[0]["Status"] == "Completed", "generated report saved with its client ID")
         pg.screenshot(path="/tmp/lead.png", full_page=True)
         ok(not errs, "no script errors on the page: " + "; ".join(errs))
         b.close()

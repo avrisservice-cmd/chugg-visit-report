@@ -138,7 +138,7 @@ try:
         r = wait_for(lambda: (lambda x: x if x["cloud"]["number"] and not x["cloud"]["pending"] else None)(rec(pg, rid)), 180)
         ok(r is not None, "back online: number issued and uploaded without anyone tapping anything")
         num1 = r["cloud"]["number"]; st = state(); rw = rows(st, num1)
-        ok(len(rw["Reports"]) == 1 and rw["Reports"][0]["Status"] == "Completed" and rw["Reports"][0]["Client ID"] == "AVC-0001", f"{num1}: one register row, Completed, client AVC-0001")
+        ok(len(rw["Reports"]) == 1 and rw["Reports"][0]["Status"] == "Completed" and rw["Reports"][0]["Customer ID"] == "AVC-0001", f"{num1}: one register row, Completed, client AVC-0001")
         ok(r["report_no"] == num1, "the report itself (PDF data) carries the issued number")
         pg.wait_for_timeout(6000)
         ok(pg.locator("#outbox").count() == 0, "badge gone once everything is uploaded")
@@ -221,7 +221,7 @@ try:
         st = state()
         ok(n1 != n2, f"two different numbers: {n1} and {n2}")
         ok(len(rows(st, n1)["Reports"]) == 1 and len(rows(st, n2)["Reports"]) == 1, "both reports in the register, one row each")
-        ok({rows(st, n1)["Reports"][0]["Client ID"], rows(st, n2)["Reports"][0]["Client ID"]} == {"AVC-0001", "AVC-0002"}, "each row has its own client")
+        ok({rows(st, n1)["Reports"][0]["Customer ID"], rows(st, n2)["Reports"][0]["Customer ID"]} == {"AVC-0001", "AVC-0002"}, "each row has its own client")
         seqs = sorted(int(x["Seq"]) for x in st["sheets"]["Numbers"] if str(x["Report no."]).startswith("Avris/CHUGG/P.I/"))
         ok(seqs == list(range(1, len(seqs) + 1)), f"post-installation numbers run 1 to {len(seqs)} with no gap or repeat")
         errs = p1.errs + p2.errs

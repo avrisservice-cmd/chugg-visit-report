@@ -1,22 +1,22 @@
 /**
- * AVRIS Visit Report: numbering, Drive filing and the client-based master register (protocol 8).
+ * AVRIS Visit Report: numbering, Drive filing and the customer-based master register (protocol 8).
  *
  * What this does
  *   1. Issues the next report number, one counter per report type per financial year (restarts each 1 April):
  *      pre-installation Avris/CHUGG/S.A/NNN/FY, installation Avris/CHUGG/I.R/NNN/FY, post-installation Avris/CHUGG/P.I/NNN/FY.
  *   2. Files each generated report in Drive: AVRIS Visit Reports / <FY> / <NNN - Customer> / (PDF, Word, CSV, report data, Photos).
- *   3. Keeps ONE master spreadsheet built around clients ("AVRIS CHUGG Master Register"):
- *        Clients        one row per client site, ID AVC-0001, AVC-0002 ... issued here under a lock, never changed or reused
- *        Reports        one row per report (Submission ID, Client ID, type, number, status, links, send status)
- *        Client View    pick a client ID, see its details and every report (formulas only)
+ *   3. Keeps ONE master spreadsheet built around customers ("AVRIS CHUGG Master Register"):
+ *        Customers        one row per customer site, ID AVC-0001, AVC-0002 ... issued here under a lock, never changed or reused
+ *        Reports        one row per report (Submission ID, Customer ID, type, number, status, links, send status)
+ *        Customer View    pick a customer ID, see its details and every report (formulas only)
  *        Staff          names, roles, mobiles
  *        S.A / INST / P.I details   every field of each report type (the columns of the old registers)
  *        Hour metre readings, Numbers (log of every number issued), Outbox (emails sent), Errors, Feedback
  *   4. Emails reports and customer approvals, with service@avristech.com always in Cc, and logs them in Outbox.
- *   5. Master login: checks the admin password, lists the register, approves and merges clients.
+ *   5. Master login: checks the admin password, lists the register, approves and merges customers.
  *
  * Every write finds its column by the header text in row 1, never by position, so a column moved by hand
- * keeps working. Columns whose header cell is a formula (the Clients summary columns) are never written.
+ * keeps working. Columns whose header cell is a formula (the Customers summary columns) are never written.
  *
  * Secrets are NOT in this file. Set them once in the script editor: Project Settings (gear icon),
  * Script Properties, Add script property:
@@ -27,7 +27,7 @@
  * Never "New deployment": that makes a new URL and every phone stops saving.
  */
 
-const PROTOCOL = 12;   // 7: separate registers per type. 8: one master register built around client IDs. 9: client step in the app. 10: resumable uploads, send IDs, daily health check. 11: visited by, staff list. 12: failure alerts, feedback
+const PROTOCOL = 13;   // 13: Client renamed Customer everywhere (tabs, headers, emails). 7: separate registers per type. 8: one master register built around customer IDs. 9: customer step in the app. 10: resumable uploads, send IDs, daily health check. 11: visited by, staff list. 12: failure alerts, feedback
 const MASTER_NAME = 'AVRIS CHUGG Master Register';
 const MASTER_ID_DEFAULT = '1F9fmcnxBwYQcTvt4PdKpGIRQ91uEilrCAcv_pfHeMlo';   // used until the MASTER_ID script property is set
 const ROOT_NAME = 'AVRIS Visit Reports';
@@ -54,15 +54,15 @@ const ALLOW_ANY_RECIPIENT = true;   // false: only EMAIL_DOMAINS, OWNER_EMAIL an
 const EMAIL_FROM_NAME = 'AVRIS Site Visit Reports';
 
 // ------------------------------------------------------------------ tab layouts (header names are the contract)
-const CLIENT_COLS = ['Client ID', 'Status', 'Client name', 'Site name', 'Address', 'City', 'Contact person', 'Designation', 'Mobile', 'Email',
+const CLIENT_COLS = ['Customer ID', 'Status', 'Customer name', 'Site name', 'Address', 'City', 'Contact person', 'Designation', 'Mobile', 'Email',
   'CHUGG size', 'Created by', 'Created on', 'Approved by', 'Approved on', 'Notes', 'Merged into', 'Installed on', 'Commissioned on', 'Plant serial no.'];
-const REPORT_COLS = ['Submission ID', 'Client ID', 'Report type', 'Report number', 'Visit date', 'Visited by', 'Prepared by', 'Status',
+const REPORT_COLS = ['Submission ID', 'Customer ID', 'Report type', 'Report number', 'Visit date', 'Visited by', 'Prepared by', 'Status',
   'PDF link', 'Word link', 'Data JSON link', 'Email status', 'WhatsApp status', 'Created at', 'Updated at', 'Drive folder'];
 const NUMBER_COLS = ['Report no.', 'Seq', 'FY', 'Draft id', 'Issued at (IST)', 'Issued by', 'Folder id', 'Folder link'];
 const STAFF_COLS = ['Name', 'Role', 'Mobile', 'Email', 'Active'];
-const OUTBOX_COLS = ['Queued at (IST)', 'Channel', 'Report number', 'Client ID', 'To', 'Cc', 'Subject', 'Attachments', 'Status', 'Attempts',
+const OUTBOX_COLS = ['Queued at (IST)', 'Channel', 'Report number', 'Customer ID', 'To', 'Cc', 'Subject', 'Attachments', 'Status', 'Attempts',
   'Last attempt (IST)', 'Error', 'Sent at (IST)', 'Sent by', 'Send ID'];
-const ERROR_COLS = ['Logged at (IST)', 'Source', 'Operation', 'Report number', 'Client ID', 'Submission ID', 'User', 'Device', 'Message', 'Details', 'App version', 'Alert'];
+const ERROR_COLS = ['Logged at (IST)', 'Source', 'Operation', 'Report number', 'Customer ID', 'Submission ID', 'User', 'Device', 'Message', 'Details', 'App version', 'Alert'];
 const FEEDBACK_COLS = ['Submitted at (IST)', 'Submitted by', 'Role', 'Screen', 'Report number', 'Message', 'Status', 'Reply', 'Replied at (IST)',
   'Type', 'Feedback ID', 'App version', 'Device', 'Outbox', 'Log', 'Screenshot'];
 const FEEDBACK_TYPES = ['Bug', 'Wrong data', 'Idea'];
@@ -106,12 +106,12 @@ const HOUR_COLS = ['Report no.', 'Customer', 'Plant model', 'Serial number', 'Vi
 const HOUR_NUMERIC = ['Reading (hrs)', 'Previous reading (hrs)', 'Hours since last reading', 'Average hrs per day'];
 
 const TABS = [   // name, columns, numeric columns (all others are stored as plain text)
-  ['Clients', CLIENT_COLS, []], ['Reports', REPORT_COLS, []], ['Staff', STAFF_COLS, []],
+  ['Customers', CLIENT_COLS, []], ['Reports', REPORT_COLS, []], ['Staff', STAFF_COLS, []],
   [DETAIL_TAB.pre, PRE_COLS, DETAIL_NUMERIC.pre], [DETAIL_TAB.inst, INST_COLS, DETAIL_NUMERIC.inst], [DETAIL_TAB.post, POST_COLS, DETAIL_NUMERIC.post],
   [HOUR_SHEET, HOUR_COLS, HOUR_NUMERIC], ['Numbers', NUMBER_COLS, ['Seq']], ['Outbox', OUTBOX_COLS, []],
   ['Errors', ERROR_COLS, []], ['Feedback', FEEDBACK_COLS, []],
 ];
-const DATE_COLS = { Clients: ['Created on', 'Approved on', 'Installed on', 'Commissioned on'], Reports: ['Visit date', 'Created at', 'Updated at'] };
+const DATE_COLS = { Customers: ['Created on', 'Approved on', 'Installed on', 'Commissioned on'], Reports: ['Visit date', 'Created at', 'Updated at'] };
 
 // ------------------------------------------------------------------ set-up
 /** Run once from the editor after pasting this file: checks the secrets, opens the master register and
@@ -145,7 +145,7 @@ function dailyHealthCheck() {
   const check = function (what, fn) { try { const n = fn(); if (n) notes.push(what + ': ' + n); } catch (e) { bad.push(what + ': ' + (e && e.message || e)); } };
   check('Master register', function () {
     const m = master_();
-    ['Clients', 'Reports', 'Numbers'].forEach(function (n) { if (!tab_(m, n).col[n === 'Numbers' ? 'Report no.' : n === 'Clients' ? 'Client ID' : 'Report number']) throw refuse_(n + ' tab has lost its key column'); });
+    ['Customers', 'Reports', 'Numbers'].forEach(function (n) { if (!tab_(m, n).col[n === 'Numbers' ? 'Report no.' : n === 'Customers' ? 'Customer ID' : 'Report number']) throw refuse_(n + ' tab has lost its key column'); });
     return 'opens, ' + tab_(m, 'Reports').rows.length + ' reports';
   });
   check('Drive folder', function () {
@@ -441,8 +441,8 @@ function opNotify_(req) {
 function opClients_(req) {
   const m = master_();
   const fmtD = function (v) { return v instanceof Date ? Utilities.formatDate(v, TZ, 'dd/MM/yyyy') : String(v || ''); };
-  const clients = tab_(m, 'Clients').rows.filter(function (c) { return c['Client ID']; }).map(function (c) {
-    return { id: String(c['Client ID']), status: String(c['Status'] || ''), name: String(c['Client name'] || ''), site: String(c['Site name'] || ''),
+  const clients = tab_(m, 'Customers').rows.filter(function (c) { return c['Customer ID']; }).map(function (c) {
+    return { id: String(c['Customer ID']), status: String(c['Status'] || ''), name: String(c['Customer name'] || ''), site: String(c['Site name'] || ''),
       address: String(c['Address'] || ''), city: String(c['City'] || ''), contact: String(c['Contact person'] || ''),
       designation: String(c['Designation'] || ''), mobile: String(c['Mobile'] || ''), email: String(c['Email'] || ''),
       size: String(c['CHUGG size'] || ''), installed: fmtD(c['Installed on']), commissioned: fmtD(c['Commissioned on']),
@@ -453,9 +453,9 @@ function opClients_(req) {
   KINDS.forEach(function (k) { tab_(m, DETAIL_TAB[k]).rows.forEach(function (r) { det[String(r['Report no.'])] = r; }); });
   const hours = {};
   tab_(m, HOUR_SHEET).rows.forEach(function (r) { hours[String(r['Report no.'])] = r; });
-  const reports = tab_(m, 'Reports').rows.filter(function (r) { return r['Report number'] && r['Client ID'] && r['Status'] !== 'Draft'; }).map(function (r) {
+  const reports = tab_(m, 'Reports').rows.filter(function (r) { return r['Report number'] && r['Customer ID'] && r['Status'] !== 'Draft'; }).map(function (r) {
     const no = String(r['Report number']), d = det[no] || {}, h = hours[no] || {};
-    const o = { no: no, client: String(r['Client ID']), type: String(r['Report type']), visit: fmtD(r['Visit date']), status: String(r['Status']),
+    const o = { no: no, client: String(r['Customer ID']), type: String(r['Report type']), visit: fmtD(r['Visit date']), status: String(r['Status']),
       by: String(r['Visited by'] || r['Prepared by'] || ''), pdf: String(r['PDF link'] || ''), word: String(r['Word link'] || ''), folder: String(r['Drive folder'] || '') };
     const f = {};
     if (o.type === 'S.A') { f.site_type = d['Site type']; f.served = d['People served/day']; f.plant = d['Recommended plant']; f.waste = d['Waste per day (kg)']; }
@@ -501,7 +501,7 @@ function opStaffSave_(req) {
   });
 }
 
-const CLIENT_FIELDS = { name: 'Client name', site: 'Site name', address: 'Address', city: 'City', contact: 'Contact person', designation: 'Designation',
+const CLIENT_FIELDS = { name: 'Customer name', site: 'Site name', address: 'Address', city: 'City', contact: 'Contact person', designation: 'Designation',
   mobile: 'Mobile', email: 'Email', size: 'CHUGG size', installed: 'Installed on', commissioned: 'Commissioned on', serial: 'Plant serial no.', notes: 'Notes' };
 /** Client fields from the app, cleaned. Only the keys present are returned (so an edit changes only what was sent). */
 function clientFields_(c) {
@@ -528,16 +528,16 @@ function opClientNew_(req) {
   if (admin) adminOk_(req);
   const c = req.client || {};
   const fields = clientFields_(c);
-  if (!fields['Client name']) throw refuse_('Type the client name.');
+  if (!fields['Customer name']) throw refuse_('Type the customer name.');
   const ref = String(req.ref || '').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 64);
   const made = withLock_(function () {
     const props = PropertiesService.getScriptProperties();
     if (ref && props.getProperty('CLIENT_REF:' + ref)) return { id: props.getProperty('CLIENT_REF:' + ref), again: true };
     const m = master_();
     const id = newClient_(m, fields, admin ? 'Bharath V' : (clean_(req.by, 60) || 'App'));
-    if (admin) setCells_(tab_(m, 'Clients'), clientRow_(tab_(m, 'Clients'), id)._row, { 'Status': 'Active', 'Approved by': 'Bharath V', 'Approved on': today_() });
+    if (admin) setCells_(tab_(m, 'Customers'), clientRow_(tab_(m, 'Customers'), id)._row, { 'Status': 'Active', 'Approved by': 'Bharath V', 'Approved on': today_() });
     if (ref) props.setProperty('CLIENT_REF:' + ref, id);
-    return { id: id, again: false, row: clientRow_(tab_(m, 'Clients'), id)._row };
+    return { id: id, again: false, row: clientRow_(tab_(m, 'Customers'), id)._row };
   });
   if (!admin && !made.again) notifyAdmin_(made.id, made.row, fields, req.by, req.report_type);
   return { ok: true, client_id: made.id, status: admin ? 'Active' : 'Provisional' };
@@ -549,33 +549,33 @@ function notifyAdmin_(id, row, f, by, rtype) {
     const props = PropertiesService.getScriptProperties();
     const to = adminEmails_().join(',');
     const m = master_();
-    const sheetLink = m.ss.getUrl() + '#gid=' + m.ss.getSheetByName('Clients').getSheetId() + '&range=A' + row;
+    const sheetLink = m.ss.getUrl() + '#gid=' + m.ss.getSheetByName('Customers').getSheetId() + '&range=A' + row;
     const app = props.getProperty('APP_URL');
     const appLink = app ? app.replace(/#.*$/, '') + '#/admin/clients/' + id : '';
-    const lines = [['Client ID', id], ['Client name', f['Client name']], ['Site', f['Site name']], ['Address', f['Address']], ['City', f['City']],
+    const lines = [['Customer ID', id], ['Customer name', f['Customer name']], ['Site', f['Site name']], ['Address', f['Address']], ['City', f['City']],
       ['Contact', [f['Contact person'], f['Designation']].filter(String).join(', ')], ['Mobile', f['Mobile']], ['Email', f['Email']],
       ['CHUGG size', f['CHUGG size']], ['Added by', clean_(by, 60)], ['For report', rtype || '']].filter(function (x) { return x[1]; });
     const esc = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
-    const text = 'A new client was added in the visit report app and needs your approval.\n\n' +
+    const text = 'A new customer was added in the visit report app and needs your approval.\n\n' +
       lines.map(function (x) { return x[0] + ': ' + x[1]; }).join('\n') +
-      '\n\n' + (appLink ? 'Approve, edit or merge it in the app: ' + appLink + '\n' : 'Approve, edit or merge it in the app: Master login, Clients.\n') +
+      '\n\n' + (appLink ? 'Approve, edit or merge it in the app: ' + appLink + '\n' : 'Approve, edit or merge it in the app: Master login, Customers.\n') +
       'The row in the master register: ' + sheetLink + '\n';
-    const html = '<p>A new client was added in the visit report app and needs your approval.</p><table cellpadding="4" style="border-collapse:collapse">' +
+    const html = '<p>A new customer was added in the visit report app and needs your approval.</p><table cellpadding="4" style="border-collapse:collapse">' +
       lines.map(function (x) { return '<tr><td style="color:#555">' + esc(x[0]) + '</td><td><b>' + esc(x[1]) + '</b></td></tr>'; }).join('') + '</table>' +
-      (appLink ? '<p><a href="' + esc(appLink) + '">Approve, edit or merge it in the app</a></p>' : '<p>Approve, edit or merge it in the app: Master login, Clients.</p>') +
+      (appLink ? '<p><a href="' + esc(appLink) + '">Approve, edit or merge it in the app</a></p>' : '<p>Approve, edit or merge it in the app: Master login, Customers.</p>') +
       '<p><a href="' + esc(sheetLink) + '">Open the row in the master register</a></p>';
-    MailApp.sendEmail({ to: to, subject: 'New client to approve: ' + id + ' ' + f['Client name'], body: text, htmlBody: html, name: EMAIL_FROM_NAME });
-  } catch (e) { failure_('email Bharath about a new client', e, { client: id, by: by }); }
+    MailApp.sendEmail({ to: to, subject: 'New customer to approve: ' + id + ' ' + f['Customer name'], body: text, htmlBody: html, name: EMAIL_FROM_NAME });
+  } catch (e) { failure_('email Bharath about a new customer', e, { client: id, by: by }); }
 }
 
 /** Master only: change any client's details. The Client ID and status are not changed here. */
 function opClientUpdate_(req) {
   adminOk_(req);
   const fields = clientFields_(req.client || {});
-  if (fields['Client name'] === '') throw refuse_('The client name cannot be empty.');
+  if (fields['Customer name'] === '') throw refuse_('The customer name cannot be empty.');
   return withLock_(function () {
     const m = master_();
-    const t = tab_(m, 'Clients');
+    const t = tab_(m, 'Customers');
     const c = clientRow_(t, req.client_id);
     setCells_(t, c._row, fields);
     return { ok: true };
@@ -586,9 +586,9 @@ function opClientApprove_(req) {
   adminOk_(req);
   return withLock_(function () {
     const m = master_();
-    const t = tab_(m, 'Clients');
+    const t = tab_(m, 'Customers');
     const c = clientRow_(t, req.client_id);
-    if (c['Status'] === 'Merged') throw refuse_(c['Client ID'] + ' was merged into ' + c['Merged into'] + '.');
+    if (c['Status'] === 'Merged') throw refuse_(c['Customer ID'] + ' was merged into ' + c['Merged into'] + '.');
     setCells_(t, c._row, { 'Status': 'Active', 'Approved by': 'Bharath V', 'Approved on': today_() });
     return { ok: true };
   });
@@ -600,38 +600,38 @@ function opClientMerge_(req) {
   adminOk_(req);
   return withLock_(function () {
     const m = master_();
-    const t = tab_(m, 'Clients');
+    const t = tab_(m, 'Customers');
     const from = clientRow_(t, req.from), into = clientRow_(t, resolveClient_(m, req.into));
-    if (from['Client ID'] === into['Client ID']) throw refuse_('A client cannot be merged into itself.');
-    const note = [String(from['Notes'] || ''), 'Merged into ' + into['Client ID'] + ' on ' + stamp_(new Date())].filter(String).join('. ');
-    setCells_(t, from._row, { 'Status': 'Merged', 'Merged into': into['Client ID'], 'Notes': note });
-    t.rows.forEach(function (c) { if (String(c['Merged into']) === from['Client ID']) setCells_(t, c._row, { 'Merged into': into['Client ID'] }); });
-    return { ok: true, into: into['Client ID'] };
+    if (from['Customer ID'] === into['Customer ID']) throw refuse_('A customer cannot be merged into itself.');
+    const note = [String(from['Notes'] || ''), 'Merged into ' + into['Customer ID'] + ' on ' + stamp_(new Date())].filter(String).join('. ');
+    setCells_(t, from._row, { 'Status': 'Merged', 'Merged into': into['Customer ID'], 'Notes': note });
+    t.rows.forEach(function (c) { if (String(c['Merged into']) === from['Customer ID']) setCells_(t, c._row, { 'Merged into': into['Customer ID'] }); });
+    return { ok: true, into: into['Customer ID'] };
   });
 }
 
 /** Issues the next client ID under the caller's lock. The high-water mark is kept in a script property as well as
  *  read from the sheet, so a deleted row never frees its ID. */
 function newClient_(m, fields, by) {
-  const t = tab_(m, 'Clients');
+  const t = tab_(m, 'Customers');
   const props = PropertiesService.getScriptProperties();
   let max = Number(props.getProperty('CLIENT_SEQ') || 0);
-  t.rows.forEach(function (c) { const n = /^AVC-(\d+)$/.exec(String(c['Client ID'])); if (n) max = Math.max(max, Number(n[1])); });
+  t.rows.forEach(function (c) { const n = /^AVC-(\d+)$/.exec(String(c['Customer ID'])); if (n) max = Math.max(max, Number(n[1])); });
   const id = 'AVC-' + pad_(max + 1, 4);
   props.setProperty('CLIENT_SEQ', String(max + 1));
   const row = {};
   Object.keys(fields).forEach(function (k) { row[k] = fields[k]; });
-  row['Client ID'] = id; row['Status'] = 'Provisional'; row['Created by'] = by; row['Created on'] = today_();
+  row['Customer ID'] = id; row['Status'] = 'Provisional'; row['Created by'] = by; row['Created on'] = today_();
   appendObj_(t, row);
   return id;
 }
 
 /** A client ID as given, or its survivor when it was merged. Throws when the ID does not exist. */
 function resolveClient_(m, id) {
-  const t = tab_(m, 'Clients');
+  const t = tab_(m, 'Customers');
   let c = clientRow_(t, id);
   for (let i = 0; i < 10 && c['Status'] === 'Merged' && c['Merged into']; i++) c = clientRow_(t, c['Merged into']);
-  return String(c['Client ID']);
+  return String(c['Customer ID']);
 }
 
 /** Finds the client of a report the app sent without a client ID: same name AND same mobile number.
@@ -641,20 +641,20 @@ function matchClient_(m, kind, no, row, by) {
   const name = norm_(row['Customer']);
   const mob = mobile_(row['Customer mobile'] || row['Phone']);
   if (!name) return '';
-  const t = tab_(m, 'Clients');
+  const t = tab_(m, 'Customers');
   const hits = t.rows.filter(function (c) {
     if (c['Status'] === 'Merged') return false;
-    const names = [norm_(c['Client name']), norm_(String(c['Client name']) + ' ' + String(c['Site name'] || ''))];
+    const names = [norm_(c['Customer name']), norm_(String(c['Customer name']) + ' ' + String(c['Site name'] || ''))];
     return names.indexOf(name) >= 0 && mob && mobile_(c['Mobile']) === mob;
   });
-  if (hits.length === 1) return String(hits[0]['Client ID']);
+  if (hits.length === 1) return String(hits[0]['Customer ID']);
   const contact = String(row['Approved by (customer)'] || row['Contact'] || '');
   return newClient_(m, {
-    'Client name': clean_(row['Customer'], 120), 'Address': String(row['Address'] || '').slice(0, 400),
+    'Customer name': clean_(row['Customer'], 120), 'Address': String(row['Address'] || '').slice(0, 400),
     'Contact person': contact.split(/[,(]/)[0].trim(), 'Designation': ((/,\s*(.+)$/.exec(contact) || /\(([^)]+)\)/.exec(contact) || [])[1] || '').trim(),
     'Mobile': mob, 'Email': String(row['Customer email'] || row['Email'] || '').toLowerCase(),
     'CHUGG size': String(row['Recommended plant'] || row['Plant model'] || row['Plant description'] || ''),
-    'Notes': 'Made automatically from report ' + no + (hits.length > 1 ? ' (' + hits.length + ' clients matched; check for duplicates)' : ' (no client matched on name and mobile)'),
+    'Notes': 'Made automatically from report ' + no + (hits.length > 1 ? ' (' + hits.length + ' customers matched; check for duplicates)' : ' (no customer matched on name and mobile)'),
   }, clean_(by, 60) || 'App');
 }
 
@@ -662,14 +662,14 @@ function matchClient_(m, kind, no, row, by) {
 function reportRow_(m, kind, no, row, o) {
   const t = tab_(m, 'Reports');
   const prev = t.rows.filter(function (r) { return String(r['Report number']) === String(no); })[0] || {};
-  let cid = String(prev['Client ID'] || '');
+  let cid = String(prev['Customer ID'] || '');
   if (o.clientId) cid = resolveClient_(m, o.clientId);
   if (!cid && (row['Customer'])) cid = matchClient_(m, kind, no, row, row['Prepared by']);
   const sent = notified_(row['Customer notified']);
   const links = o.links || folderLinks_(o.folderId);
   const status = o.void ? 'Void' : o.generated ? 'Completed' : (o.status || prev['Status'] || 'Draft');
   const out = {
-    'Submission ID': prev['Submission ID'] || uuid_(o.draft), 'Client ID': cid, 'Report type': TYPE_CODE[kind], 'Report number': no,
+    'Submission ID': prev['Submission ID'] || uuid_(o.draft), 'Customer ID': cid, 'Report type': TYPE_CODE[kind], 'Report number': no,
     'Status': status, 'Updated at': new Date(),
   };
   if (row['Visit date']) out['Visit date'] = date_(row['Visit date']);
@@ -690,7 +690,7 @@ function reportRow_(m, kind, no, row, o) {
 
 /** Fills empty contact fields of a client from a report. Never overwrites what is already there. */
 function fillBlanks_(m, cid, row) {
-  const t = tab_(m, 'Clients');
+  const t = tab_(m, 'Customers');
   const c = clientRow_(t, cid);
   const contact = String(row['Approved by (customer)'] || '');
   const want = { 'Contact person': contact.split(',')[0].trim(), 'Designation': (contact.split(',')[1] || '').trim(),
@@ -722,7 +722,7 @@ function opAdminList_(req) {
   adminOk_(req);
   const m = master_();
   const cidOf = {};
-  tab_(m, 'Reports').rows.forEach(function (r) { cidOf[String(r['Report number'])] = String(r['Client ID'] || ''); });
+  tab_(m, 'Reports').rows.forEach(function (r) { cidOf[String(r['Report number'])] = String(r['Customer ID'] || ''); });
   let rows = [];
   KINDS.forEach(function (k) {
     const sh = m.ss.getSheetByName(DETAIL_TAB[k]);
@@ -733,7 +733,7 @@ function opAdminList_(req) {
       const o = {};
       head.forEach(function (c, i) { if (c) o[c] = r[i]; });
       if (!o['Type']) o['Type'] = KIND_LABEL[k];
-      o['Client ID'] = cidOf[o['Report no.']] || '';
+      o['Customer ID'] = cidOf[o['Report no.']] || '';
       o._t = when_(o['Last updated (IST)']) || when_(o['Generated at (IST)']); o._n = n;
       rows.push(o);
     });
@@ -803,6 +803,7 @@ function master_() {
   let ss;
   try { ss = SpreadsheetApp.openById(id); } catch (e) { throw new Error('The master register (' + MASTER_NAME + ') cannot be opened. Check the MASTER_ID script property.'); }
   if (!props.getProperty('MASTER_ID')) props.setProperty('MASTER_ID', id);
+  customerWording_(ss);
   TABS.forEach(function (t) {
     let sh = ss.getSheetByName(t[0]);
     if (!sh) { sh = ss.insertSheet(t[0]); header_(sh, t[1], t[2]); }
@@ -810,6 +811,34 @@ function master_() {
   });
   MASTER_ = { ss: ss, cache: {} };
   return MASTER_;
+}
+
+/** Once, on the first request after version 13 is deployed: "Client" becomes "Customer" in the register.
+ *  Tabs are renamed (Google keeps every formula pointing at them), header cells and the Customer View labels are
+ *  changed, and nothing else moves, so every row, formula and link stays as it was. Safe to run again. */
+function customerWording_(ss) {
+  const rename = { 'Clients': 'Customers', 'Client View': 'Customer View' };
+  Object.keys(rename).forEach(function (from) {
+    const sh = ss.getSheetByName(from);
+    if (sh && !ss.getSheetByName(rename[from])) sh.setName(rename[from]);
+  });
+  const words = { 'Client ID': 'Customer ID', 'Client name': 'Customer name' };
+  ['Customers', 'Reports', 'Outbox', 'Errors'].forEach(function (n) {
+    const sh = ss.getSheetByName(n);
+    if (!sh || sh.getLastColumn() < 1) return;
+    const r = sh.getRange(1, 1, 1, sh.getLastColumn());
+    const v = r.getValues()[0], f = r.getFormulas()[0];
+    v.forEach(function (x, i) { const k = String(x).trim(); if (!f[i] && words[k]) sh.getRange(1, i + 1).setValue(words[k]); });
+  });
+  const view = ss.getSheetByName('Customer View');
+  if (view && view.getLastRow() > 0) {
+    const r = view.getRange(1, 1, view.getLastRow(), 1);
+    const v = r.getValues(), f = r.getFormulas();
+    v.forEach(function (x, i) {
+      if (f[i][0] || typeof x[0] !== 'string' || !/client/i.test(x[0])) return;
+      view.getRange(i + 1, 1).setValue(x[0].replace(/\bClient(s?)\b/g, 'Customer$1').replace(/\bclient(s?)\b/g, 'customer$1'));
+    });
+  }
 }
 
 /** A tab's rows as objects keyed by header (with _row, the 1-based sheet row). Cached for one request. */
@@ -887,8 +916,8 @@ function value_(t, k, v) {
   return String(v);
 }
 function clientRow_(t, id) {
-  const c = t.rows.filter(function (r) { return String(r['Client ID']) === String(id || '').trim().toUpperCase(); })[0];
-  if (!c) throw refuse_('There is no client ' + id + '.');
+  const c = t.rows.filter(function (r) { return String(r['Customer ID']) === String(id || '').trim().toUpperCase(); })[0];
+  if (!c) throw refuse_('There is no customer ' + id + '.');
   return c;
 }
 function numberRow_(t, number) {
@@ -960,9 +989,9 @@ function logOutbox_(req, to, cc, subject, blobs) {
     withLock_(function () {
       const m = master_();
       let cid = '';
-      try { cid = String((tab_(m, 'Reports').rows.filter(function (r) { return String(r['Report number']) === String(req.number || ''); })[0] || {})['Client ID'] || ''); } catch (e) { cid = ''; }
+      try { cid = String((tab_(m, 'Reports').rows.filter(function (r) { return String(r['Report number']) === String(req.number || ''); })[0] || {})['Customer ID'] || ''); } catch (e) { cid = ''; }
       const now = stamp_(new Date());
-      appendObj_(tab_(m, 'Outbox'), { 'Queued at (IST)': now, 'Channel': 'Email', 'Report number': String(req.number || ''), 'Client ID': cid,
+      appendObj_(tab_(m, 'Outbox'), { 'Queued at (IST)': now, 'Channel': 'Email', 'Report number': String(req.number || ''), 'Customer ID': cid,
         'To': to.join(', '), 'Cc': cc.join(', '), 'Subject': subject, 'Attachments': blobs.map(function (b) { return b.getName(); }).join(', '),
         'Status': 'Sent', 'Attempts': '1', 'Last attempt (IST)': now, 'Sent at (IST)': now, 'Sent by': clean_(req.by, 60), 'Send ID': String(req.send_id || '') });
     });
@@ -1023,7 +1052,7 @@ function logError_(source, op, number, clientId, message, by, alert, more) {
   try {
     const m = master_(), o = more || {};
     appendObj_(tab_(m, 'Errors'), { 'Logged at (IST)': stamp_(new Date()), 'Source': source, 'Operation': String(op || ''),
-      'Report number': String(number || ''), 'Client ID': String(clientId || ''), 'Submission ID': String(o.submission || REQ_.submission || ''),
+      'Report number': String(number || ''), 'Customer ID': String(clientId || ''), 'Submission ID': String(o.submission || REQ_.submission || ''),
       'User': clean_(by, 60), 'Device': String(o.device || REQ_.device || '').slice(0, 200), 'Message': String(message).slice(0, 500),
       'Details': String(o.details || '').slice(0, 2000), 'App version': String(o.version || REQ_.version || ''), 'Alert': alert || '' });
   } catch (e) { /* never let logging hide the real error */ }

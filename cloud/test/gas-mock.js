@@ -28,6 +28,7 @@ class Range {
     }
     return out;
   }
+  setValue(x) { return this.setValues([[x]]); }
   setValues(v) {
     if (v.length !== this.nr || v[0].length !== this.nc) throw new Error(`setValues size mismatch ${v.length}x${v[0].length} vs ${this.nr}x${this.nc}`);
     for (let i = 0; i < this.nr; i++) for (let j = 0; j < this.nc; j++) {
@@ -48,6 +49,7 @@ class Sheet {
   /** A cell below a header formula belongs to that formula's spill area. */
   spill(r, c) { return r > 1 && !!this.formulas[`1,${c}`]; }
   getName() { return this.name; }
+  setName(n) { if (this.ss.sheets.some((x) => x !== this && x.name === n)) throw new Error('A sheet named ' + n + ' already exists.'); this.name = n; return this; }
   getSheetId() { return this.id; }
   getLastRow() { for (let i = this.data.length; i > 0; i--) if ((this.data[i - 1] || []).some((v) => v !== '' && v !== null)) return i; return 0; }
   getLastColumn() { return this.data.reduce((a, r) => { let n = r.length; while (n && (r[n - 1] === '' || r[n - 1] === null)) n--; return Math.max(a, n); }, Object.keys(this.formulas).reduce((a, k) => Math.max(a, Number(k.split(',')[1])), 0)); }

@@ -106,11 +106,11 @@ What changes:
 - A register from an earlier version (the single `AVRIS Visit Report Register`) is left as it is and no longer written to.
   Reports generated before this update stay in it; reports generated after it go to the new spreadsheets.
 
-## 10. One master register built around clients (December 2026, protocol 8)
+## 10. One master register built around customers (December 2026, protocol 8)
 
 The three registers are replaced by one spreadsheet, **AVRIS CHUGG Master Register**, in the `CHUGG Visit Reports`
-folder. It is already filled in: 64 clients (60 from the customer list, Flora Canteen, Hyundai Mobis and two TEST
-clients) and all 14 reports issued so far. The old registers are kept as they are (copies are in
+folder. It is already filled in: 64 customers (60 from the customer list, Flora Canteen, Hyundai Mobis and two TEST
+customers) and all 14 reports issued so far. The old registers are kept as they are (copies are in
 `Register backups 2026-12-16`) and are no longer written to after this update.
 
 Do the steps in this order. Until step 3 is done the app keeps saving to the old registers as before.
@@ -122,26 +122,26 @@ Do the steps in this order. Until step 3 is done the app keeps saving to the old
    Press **Save script properties**. The new code reads them from here, so they never appear in GitHub again.
 2. Open **Editor**, select everything in Code.gs and paste the new `cloud/Code.gs` over it. Save.
 3. Pick the function `setup` and press **Run**. The log shows the master register link and
-   "Caught up: N report(s) copied". Any report generated between the migration and now is copied in and given a client.
+   "Caught up: N report(s) copied". Any report generated between the migration and now is copied in and given a customer.
 4. **Deploy, Manage deployments**, the pencil, **Version: New version**, **Deploy**. The URL stays the same.
 5. In the app sign in as Bharath V and press **Test connection**. It should say script version 8, and every register
    link now opens the master register.
 
 What changes:
-- **Clients**: one row per client site, ID `AVC-0001` onwards. IDs are issued by the script under a lock (two phones
-  can never get the same one) and are never changed or reused. A merged client keeps its ID with Status `Merged` and
+- **Customers**: one row per customer site, ID `AVC-0001` onwards. IDs are issued by the script under a lock (two phones
+  can never get the same one) and are never changed or reused. A merged customer keeps its ID with Status `Merged` and
   `Merged into` pointing at the surviving ID; its reports count towards the survivor.
   The grey-green columns on the right (pre-installation, installation, post-installation reports, last visit, next action)
   are formulas: do not type in them.
-- **Reports**: one row per report with its client, type (S.A / INST / P.I), number, status (Draft / Completed / Void),
+- **Reports**: one row per report with its customer, type (S.A / INST / P.I), number, status (Draft / Completed / Void),
   links to the PDF, Word file, report data and folder, and how the email and WhatsApp went.
-- **Client View**: pick a client ID in the yellow box to see its details and every report, oldest first.
+- **Customer View**: pick a customer ID in the yellow box to see its details and every report, oldest first.
 - **S.A details, INST details, P.I details, Hour metre readings, Numbers**: every field of every report, as in the old registers.
 - **Staff, Outbox, Errors, Feedback**: Outbox logs every email sent; Errors logs every request the script refused.
-- Until the app has a client picker, a report is matched to a client when the customer name AND mobile both match a
-  client. If not, the script makes a new **Provisional** client for the master login to approve or merge.
+- Until the app has a customer picker, a report is matched to a customer when the customer name AND mobile both match a
+  customer. If not, the script makes a new **Provisional** customer for the master login to approve or merge.
 - Every write finds its column by the header text in row 1, so moving a column by hand does not break saving.
-  Header rows, Client IDs and the formula columns are protected; only avrisservice@gmail.com can change them.
+  Header rows, Customer IDs and the formula columns are protected; only avrisservice@gmail.com can change them.
 
 ## Keeping it working
 
@@ -157,26 +157,26 @@ What changes:
   are retried every minute while the app is open, when it comes back on screen and when the internet returns.
   Emails are never repeated automatically, so nobody gets one twice.
 
-## 11. Client step in the app (December 2026, protocol 9)
+## 11. Customer step in the app (December 2026, protocol 9)
 
 1. Script properties (Project Settings, Script Properties), once:
-   - `ADMIN_EMAIL`: where "New client to approve" emails go (Bharath V). Without it they go to avrisservice@gmail.com.
-   - `APP_URL`: the app's web address (the Cloudflare Pages address, or the custom domain; see step 15). The approval email then links straight to the client in the app.
+   - `ADMIN_EMAIL`: where "New customer to approve" emails go (Bharath V). Without it they go to avrisservice@gmail.com.
+   - `APP_URL`: the app's web address (the Cloudflare Pages address, or the custom domain; see step 15). The approval email then links straight to the customer in the app.
 2. Paste the new `cloud/Code.gs`, Save, then **Deploy, Manage deployments**, the pencil, **New version**, **Deploy**.
-3. Publish the app (merge the branch into `main`; Cloudflare Pages rebuilds). The app needs script version 9 for the client step.
+3. Publish the app (merge the branch into `main`; Cloudflare Pages rebuilds). The app needs script version 9 for the customer step.
 
 What changes:
-- Every new report starts with **Which client?**: type the client ID, name or mobile number and tap the client. The
-  report starts with the client's details, contact and CHUGG size filled in; a post-installation report also gets the
+- Every new report starts with **Which customer?**: type the customer ID, name or mobile number and tap the customer. The
+  report starts with the customer's details, contact and CHUGG size filled in; a post-installation report also gets the
   plant serial number, installation and commissioning dates and the last hour metre reading from earlier reports.
-  **Previous visits** lists the client's S.A, INST and P.I reports with dates and links.
-- Not in the list? **Add a new client**: it is saved as Provisional and the report carries on at once. Without internet
+  **Previous visits** lists the customer's S.A, INST and P.I reports with dates and links.
+- Not in the list? **Add a new customer**: it is saved as Provisional and the report carries on at once. Without internet
   it waits on the phone (shown as NEW-xxxxxx) and is sent when the phone is back online; Generate sends it first.
   Bharath V gets an email with the details and a link to approve it.
-- Every report carries its Client ID to the register. A draft without a client must have one picked before Generate.
-- Master login, **Clients**: approve, edit or merge clients, and add clients directly (Active at once). Only the
+- Every report carries its Customer ID to the register. A draft without a customer must have one picked before Generate.
+- Master login, **Customers**: approve, edit or merge customers, and add customers directly (Active at once). Only the
   master login can do this; the script checks the password for every change.
-- The client list is kept on the phone, so search works offline. It refreshes when the app opens, when the internet
+- The customer list is kept on the phone, so search works offline. It refreshes when the app opens, when the internet
   returns and every 15 minutes.
 - Browser test with the fake script and made-up data: `python3 build.py && python3 cloud/test/browser_clients.py`.
 
@@ -235,7 +235,7 @@ What changes:
 
 What changes:
 - **Failure alerts.** Every email send, Drive write and sheet write in the script is checked. A failure writes a row to
-  **Errors** (time, user, client ID, report number, what failed, the error, app version, device) and emails
+  **Errors** (time, user, customer ID, report number, what failed, the error, app version, device) and emails
   `ADMIN_ALERT_EMAILS`. The same error is emailed at most once every 10 minutes (the Alert column says "batched").
   Requests refused on purpose (bad input, no permission) are logged as "not alerted". At about **7 pm** a summary of the
   day's failures is emailed, only if there were any.
@@ -255,7 +255,7 @@ What changes:
 
 1. Go to sentry.io and sign up (the free Developer plan is enough: one user, 5,000 errors a month).
 2. Create a project: platform **Browser JavaScript**, name `avris-visit-report`, alerts "Alert me on every new issue".
-3. Open **Settings, Projects, avris-visit-report, Client Keys (DSN)** and copy the DSN
+3. Open **Settings, Projects, avris-visit-report, Customer Keys (DSN)** and copy the DSN
    (it looks like `https://abc123@o456.ingest.sentry.io/789`).
 4. In **Settings, Projects, avris-visit-report, Security & Privacy** turn on **Data Scrubber**, **Use Default Scrubbers**
    and **Prevent Storing of IP Addresses** (a second safety net; the app already scrubs).
@@ -264,7 +264,7 @@ What changes:
 
 The app sends crashes and unhandled promise errors, tagged with app version, signed-in user, report type and report
 number. It never sends customer names, phone numbers or emails: `sendDefaultPii` is off, click breadcrumbs are off,
-and `beforeSend` replaces the open report's customer details, every client name on the phone, and any phone number or
+and `beforeSend` replaces the open report's customer details, every customer name on the phone, and any phone number or
 email address. The SDK (8.55.2) is built into the app file (`vendor/sentry/`), so it works with poor signal.
 
 Tests: `node cloud/test/run.js` and `python3 cloud/test/browser_alerts.py` (made-up data only).
@@ -285,3 +285,11 @@ Tests: `node cloud/test/run.js` and `python3 cloud/test/browser_alerts.py` (made
    (TTL auto/3600). Cloudflare issues the certificate itself; it shows Active within minutes to a few hours.
 7. After the end date: Netlify, Site configuration, **Delete site** (or keep a `_redirects` file with
    `/*  https://<new address>/:splat  301` for a while instead).
+
+## 16. "Client" becomes "Customer" (December 2026, protocol 13)
+
+Paste the new `cloud/Code.gs`, Save, then **Deploy, Manage deployments**, the pencil, **New version**, **Deploy**.
+On the first request after that, the script renames the tabs **Clients** to **Customers** and **Client View** to
+**Customer View**, and the headers **Client ID** and **Client name** to **Customer ID** and **Customer name** (Customers,
+Reports, Outbox, Errors). Rows, IDs (AVC-0001 ...), formulas and links are not touched; Google keeps every formula
+pointing at the renamed tabs. A copy of the register was made first (Drive backup folder, 16 Dec 2026).
