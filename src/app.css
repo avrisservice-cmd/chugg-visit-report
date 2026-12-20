@@ -877,3 +877,34 @@ body.dark .fb-btn { border-color: var(--card); }
 .moved .btn.primary { background: var(--green); border-color: var(--green); }
 .moved .hint { color: #d1d5db; }
 body.has-moved .outbox-badge { top: auto; bottom: 90px; }
+
+/* ================================================================ badge-safe corner
+   Netlify Free draws "Powered by Netlify" in the bottom-right corner and it cannot be switched off. On such hosts
+   (html.badge-safe, set by app.js from AVRIS_BADGE_HOSTS) nothing the user taps or reads sits in that corner:
+   --badge-safe-w x --badge-safe-h from the bottom-right edge of the window, on phone and laptop, portrait and
+   landscape. On every other host the two sizes are 0 and the layout is unchanged. */
+:root { --badge-safe-w: 0px; --badge-safe-h: 0px; }
+/* The zone is the badge's box plus a 16 px margin, plus the phone's own safe area (notch, rounded corner, home bar).
+   80 x 64 px is the zone asked for in December 2026; the badge's exact size is Netlify's and is still [to confirm]. */
+html.badge-safe { --badge-safe-w: calc(80px + env(safe-area-inset-right, 0px)); --badge-safe-h: calc(64px + env(safe-area-inset-bottom, 0px)); }
+/* (--badge-safe is the corner as one value, for anything that wants both) */
+html.badge-safe { --badge-safe: var(--badge-safe-w) var(--badge-safe-h); }
+/* Next / Generate bar and every other screen footer: its buttons end left of the corner */
+html.badge-safe .screen > footer { padding-right: calc(var(--badge-safe-w) + 12px); }
+/* page ends: the last thing on a screen without a footer can scroll clear of the corner */
+html.badge-safe .screen > main { padding-bottom: calc(12px + var(--badge-safe-h)); }
+/* toasts: above the corner */
+html.badge-safe #toast { bottom: calc(max(90px, var(--badge-safe-h) + 16px) + env(safe-area-inset-bottom)); max-width: min(calc(100vw - 2 * var(--badge-safe-w) - 16px), 420px); }
+/* pop-ups: never reach the corner, even when tall (phone landscape) */
+html.badge-safe .modal-wrap { padding-bottom: calc(20px + var(--badge-safe-h)); }
+html.badge-safe .modal { max-height: calc(100vh - 40px - var(--badge-safe-h)); max-height: calc(100dvh - 40px - var(--badge-safe-h)); }
+/* full-screen signature pad: its Clear / Done bar ends left of the corner, the drawing area ends above it */
+html.badge-safe .sigfs-bar { padding-right: calc(var(--badge-safe-w) + 14px); padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+/* the Feedback tab on the right edge stays above the corner on short (landscape) screens */
+html.badge-safe .fb-btn { top: min(50%, calc(100% - var(--badge-safe-h) - 120px)); }
+/* footer buttons share what is left of the bar, so a long label ("Next: Checklist") wraps instead of reaching the corner */
+html.badge-safe .screen > footer { flex-wrap: wrap; row-gap: 8px; }
+html.badge-safe .screen > footer > * { min-width: min-content; flex: 1 1 auto; }
+html.badge-safe .screen > footer .btn { padding-left: 12px; padding-right: 12px; white-space: normal; overflow-wrap: normal; word-break: keep-all; }
+/* laptop side list of sections: ends above the corner, also before the page is scrolled (it then starts lower) */
+html.badge-safe .col-side { max-height: calc(100vh - 160px - var(--badge-safe-h)); max-height: calc(100dvh - 160px - var(--badge-safe-h)); }

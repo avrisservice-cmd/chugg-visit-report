@@ -11,6 +11,9 @@ window.AVRIS_CLOUD_DEFAULT = {
 window.AVRIS_HOME_URL = window.AVRIS_HOME_URL || '';   // (a test can set it before this file loads)
 window.AVRIS_OLD_HOSTS = ['netlify.app'];
 window.AVRIS_OLD_UNTIL = '2026-12-30';
+/* Hosts that draw their own badge in the bottom-right corner (Netlify Free: "Powered by Netlify"). There the app keeps
+   that corner clear (--badge-safe-w x --badge-safe-h in app.css). Elsewhere the corner is used as normal. */
+window.AVRIS_BADGE_HOSTS = window.AVRIS_BADGE_HOSTS || ['netlify.app'];
 /* Sentry crash reports (sentry.io, free Developer plan). Paste the project's DSN here; empty turns Sentry off. */
 window.AVRIS_SENTRY_DSN = window.AVRIS_SENTRY_DSN || '';   // (a test can set it before this file loads)
 /* Google Drive and Sheets connection. Talks to the Apps Script web app in cloud/Code.gs:

@@ -887,6 +887,37 @@ body.dark .fb-btn { border-color: var(--card); }
 .moved .hint { color: #d1d5db; }
 body.has-moved .outbox-badge { top: auto; bottom: 90px; }
 
+/* ================================================================ badge-safe corner
+   Netlify Free draws "Powered by Netlify" in the bottom-right corner and it cannot be switched off. On such hosts
+   (html.badge-safe, set by app.js from AVRIS_BADGE_HOSTS) nothing the user taps or reads sits in that corner:
+   --badge-safe-w x --badge-safe-h from the bottom-right edge of the window, on phone and laptop, portrait and
+   landscape. On every other host the two sizes are 0 and the layout is unchanged. */
+:root { --badge-safe-w: 0px; --badge-safe-h: 0px; }
+/* The zone is the badge's box plus a 16 px margin, plus the phone's own safe area (notch, rounded corner, home bar).
+   80 x 64 px is the zone asked for in December 2026; the badge's exact size is Netlify's and is still [to confirm]. */
+html.badge-safe { --badge-safe-w: calc(80px + env(safe-area-inset-right, 0px)); --badge-safe-h: calc(64px + env(safe-area-inset-bottom, 0px)); }
+/* (--badge-safe is the corner as one value, for anything that wants both) */
+html.badge-safe { --badge-safe: var(--badge-safe-w) var(--badge-safe-h); }
+/* Next / Generate bar and every other screen footer: its buttons end left of the corner */
+html.badge-safe .screen > footer { padding-right: calc(var(--badge-safe-w) + 12px); }
+/* page ends: the last thing on a screen without a footer can scroll clear of the corner */
+html.badge-safe .screen > main { padding-bottom: calc(12px + var(--badge-safe-h)); }
+/* toasts: above the corner */
+html.badge-safe #toast { bottom: calc(max(90px, var(--badge-safe-h) + 16px) + env(safe-area-inset-bottom)); max-width: min(calc(100vw - 2 * var(--badge-safe-w) - 16px), 420px); }
+/* pop-ups: never reach the corner, even when tall (phone landscape) */
+html.badge-safe .modal-wrap { padding-bottom: calc(20px + var(--badge-safe-h)); }
+html.badge-safe .modal { max-height: calc(100vh - 40px - var(--badge-safe-h)); max-height: calc(100dvh - 40px - var(--badge-safe-h)); }
+/* full-screen signature pad: its Clear / Done bar ends left of the corner, the drawing area ends above it */
+html.badge-safe .sigfs-bar { padding-right: calc(var(--badge-safe-w) + 14px); padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+/* the Feedback tab on the right edge stays above the corner on short (landscape) screens */
+html.badge-safe .fb-btn { top: min(50%, calc(100% - var(--badge-safe-h) - 120px)); }
+/* footer buttons share what is left of the bar, so a long label ("Next: Checklist") wraps instead of reaching the corner */
+html.badge-safe .screen > footer { flex-wrap: wrap; row-gap: 8px; }
+html.badge-safe .screen > footer > * { min-width: min-content; flex: 1 1 auto; }
+html.badge-safe .screen > footer .btn { padding-left: 12px; padding-right: 12px; white-space: normal; overflow-wrap: normal; word-break: keep-all; }
+/* laptop side list of sections: ends above the corner, also before the page is scrolled (it then starts lower) */
+html.badge-safe .col-side { max-height: calc(100vh - 160px - var(--badge-safe-h)); max-height: calc(100dvh - 160px - var(--badge-safe-h)); }
+
   </style>
 </head>
 <body>
@@ -913,7 +944,7 @@ return dt;})();
 
   </script>
   <script>
-window.AVRIS_APP_VERSION = '2026.12.16-e4bcc17';
+window.AVRIS_APP_VERSION = '2026.12.20-ce66ba8';
   </script>
   <script>
 (()=>{var _=typeof __SENTRY_DEBUG__=="undefined"||__SENTRY_DEBUG__;var H="8.55.2";var l=globalThis;function ne(e,t,n){let r=n||l,o=r.__SENTRY__=r.__SENTRY__||{},i=o[H]=o[H]||{};return i[e]||(i[e]=t())}var L=typeof __SENTRY_DEBUG__=="undefined"||__SENTRY_DEBUG__;var po="Sentry Logger ",be=["debug","info","warn","error","log","assert","trace"],fe={};function k(e){if(!("console"in l))return e();let t=l.console,n={},r=Object.keys(fe);r.forEach(o=>{let i=fe[o];n[o]=t[o],t[o]=i});try{return e()}finally{r.forEach(o=>{t[o]=n[o]})}}function fo(){let e=!1,t={enable:()=>{e=!0},disable:()=>{e=!1},isEnabled:()=>e};return L?be.forEach(n=>{t[n]=(...r)=>{e&&k(()=>{l.console[n](`${po}[${n}]:`,...r)})}}):be.forEach(n=>{t[n]=()=>{}}),t}var d=ne("logger",fo);var W="?",Hn=/\(error: (.*)\)/,$n=/captureMessage|captureException/;function qe(...e){let t=e.sort((n,r)=>n[0]-r[0]).map(n=>n[1]);return(n,r=0,o=0)=>{let i=[],s=n.split(`
@@ -948,6 +979,9 @@ window.AVRIS_CLOUD_DEFAULT = {
 window.AVRIS_HOME_URL = window.AVRIS_HOME_URL || '';   // (a test can set it before this file loads)
 window.AVRIS_OLD_HOSTS = ['netlify.app'];
 window.AVRIS_OLD_UNTIL = '2026-12-30';
+/* Hosts that draw their own badge in the bottom-right corner (Netlify Free: "Powered by Netlify"). There the app keeps
+   that corner clear (--badge-safe-w x --badge-safe-h in app.css). Elsewhere the corner is used as normal. */
+window.AVRIS_BADGE_HOSTS = window.AVRIS_BADGE_HOSTS || ['netlify.app'];
 /* Sentry crash reports (sentry.io, free Developer plan). Paste the project's DSN here; empty turns Sentry off. */
 window.AVRIS_SENTRY_DSN = window.AVRIS_SENTRY_DSN || '';   // (a test can set it before this file loads)
 /* Google Drive and Sheets connection. Talks to the Apps Script web app in cloud/Code.gs:
@@ -3685,6 +3719,8 @@ window.AVRIS_SENTRY_DSN = window.AVRIS_SENTRY_DSN || '';   // (a test can set it
       } catch (e) { toast(e.message, 'err'); }
     }
   }
+  // Badge-safe corner: on a host that draws its own badge, keep the bottom-right corner free (see app.css).
+  if ((window.AVRIS_BADGE_HOSTS || []).some((d) => location.hostname === d || location.hostname.endsWith('.' + d))) document.documentElement.classList.add('badge-safe');
   setTimeout(feedbackButton, 500);
 
   // ---------------------------------------------------------------- moved: a copy opened at an old address (Netlify)

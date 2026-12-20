@@ -1358,6 +1358,8 @@
       } catch (e) { toast(e.message, 'err'); }
     }
   }
+  // Badge-safe corner: on a host that draws its own badge, keep the bottom-right corner free (see app.css).
+  if ((window.AVRIS_BADGE_HOSTS || []).some((d) => location.hostname === d || location.hostname.endsWith('.' + d))) document.documentElement.classList.add('badge-safe');
   setTimeout(feedbackButton, 500);
 
   // ---------------------------------------------------------------- moved: a copy opened at an old address (Netlify)
